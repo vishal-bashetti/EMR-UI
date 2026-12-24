@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -9,6 +9,7 @@ import { getMe } from '../api/users'
 import { useClinic } from '../hooks/useSettings'
 import useAuthStore from '../store/authStore'
 import { Field, Notice } from '../components/ui'
+import { preloadWorkspacePage } from '../workspacePages'
 
 export default function LoginPage() {
   const { t } = useTranslation()
@@ -21,6 +22,9 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: clinic } = useClinic()
+
+  // Most people land on Today, so it is ready by the time they have typed their password.
+  useEffect(() => { void preloadWorkspacePage('/today') }, [])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()

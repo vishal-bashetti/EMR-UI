@@ -86,6 +86,17 @@ export function Empty({ title, sub, action, className }: { title: ReactNode; sub
   )
 }
 
+/** Long lists are drawn in steps: a page with thousands of rows still opens at once. */
+export function ShowMore({ shown, total, step, onMore }: { shown: number; total: number; step: number; onMore: () => void }) {
+  if (shown >= total) return null
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3 max-md:px-4">
+      <button type="button" className="btn" onClick={onMore}>Show {Math.min(step, total - shown)} more</button>
+      <span className="text-mute">{shown} of {total} shown</span>
+    </div>
+  )
+}
+
 /** Never let failed data look like "nothing to report". */
 export function LoadError({ what, onRetry, className }: { what: string; onRetry?: () => void; className?: string }) {
   return (

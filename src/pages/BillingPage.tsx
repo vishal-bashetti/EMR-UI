@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { createPortal } from 'react-dom'
@@ -14,8 +14,11 @@ import { Icons } from '../components/Icons'
 import { InvoiceModal } from '../components/InvoiceModal'
 import { PaymentModal } from '../components/PaymentModal'
 import DailyBillSuggestions from '../components/DailyBillSuggestions'
-import { Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, Tabs } from '../components/ui'
+import { Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, ShowMore, Tabs } from '../components/ui'
 import type { Clinic, Invoice, Patient } from '../types'
+
+/** Invoices drawn at a time. */
+const PAGE = 50
 
 type StatusFilter = '' | 'Pending' | 'Paid' | 'Cancelled'
 
@@ -126,6 +129,8 @@ export default function BillingPage() {
   const [confirmDelete, setConfirmDelete] = useState<Invoice | null>(null)
   const [printing, setPrinting] = useState<{ invoice: Invoice; run: number } | null>(null)
 
+  const [shown, setShown] = useState(PAGE)
+
   const formattedStart = startDate ? `${startDate}T00:00:00` : undefined
   const formattedEnd = endDate ? `${endDate}T23:59:59` : undefined
   const { data: invoices, isLoading, isError, refetch } = useInvoices(undefined, formattedStart, formattedEnd)
@@ -151,7 +156,7 @@ export default function BillingPage() {
     setSearchParams(next, { replace: true })
   }
 
-  const patientMap = new Map(patients?.map(patient => [patient.id, patient]))
+  const patientMap = useMemo(() => new Map(patients?.map(patient => [patient.id, patient])), [patients])
   const nameOf = (invoice: Invoice) => {
     const patient = patientMap.get(invoice.patient_id)
     return patient ? patientName(patient) : t('billing.patientNum', { id: invoice.patient_id })
@@ -166,6 +171,11 @@ export default function BillingPage() {
       return !wanted || [invoice.id, nameOf(invoice), patient?.opd_number, patient?.contact_number].join(' ').toLowerCase().includes(wanted)
     })
     .sort((a, b) => b.id - a.id)
+
+  // Back to the first rows whenever other invoices are asked for.
+  const [shownFor, setShownFor] = useState('')
+  const asked = [startDate, endDate, wanted, filterStatus].join('|')
+  if (shownFor !== asked) { setShownFor(asked); setShown(PAGE) }
 
   const period = startDate && endDate ? `from ${fmtDate(startDate)} to ${fmtDate(endDate)}` : startDate ? `since ${fmtDate(startDate)}` : endDate ? `up to ${fmtDate(endDate)}` : 'ever made'
   const showAllDates = () => { setStartDate(''); setEndDate('') }
@@ -233,7 +243,7 @@ export default function BillingPage() {
                   <tr><th>{t('billing.colInvoice')}</th><th>{t('billing.colPatient')}</th><th>{t('billing.colItems')}</th><th>{t('settings.colStatus')}</th><th className="num">{t('billing.colAmount')}</th><th><span className="sr-only">Actions</span></th></tr>
                 </thead>
                 <tbody>
-                  {displayed.map(invoice => {
+                  {displayed.slice(0, shown).map(invoice => {
                     const name = nameOf(invoice)
                     const patient = patientMap.get(invoice.patient_id)
                     return (
@@ -266,6 +276,7 @@ export default function BillingPage() {
                 </tbody>
               </table>
             )}
+          {!isLoading && <ShowMore shown={shown} total={displayed.length} step={PAGE} onMore={() => setShown(shown + PAGE)} />}
         </Sheet>
 
         <aside className="max-xl:order-first">

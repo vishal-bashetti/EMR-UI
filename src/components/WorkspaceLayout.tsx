@@ -18,7 +18,7 @@ import { GlobalSearchModal } from './GlobalSearchModal'
 import { QuickAddMenu } from './QuickAddMenu'
 import HeaderClock from './HeaderClock'
 import { Loading, Modal } from './ui'
-import { preloadWorkspacePage } from '../workspacePages'
+import { preloadWhenIdle, preloadWorkspacePage } from '../workspacePages'
 import type { User } from '../types'
 
 export function Avatar({ name, size = 'md' }: { name?: string; size?: 'sm' | 'md' }) {
@@ -117,6 +117,13 @@ export default function WorkspaceLayout() {
     return () => window.removeEventListener('keydown', handleGlobalShortcuts)
   }, [navigate])
 
+  useEffect(() => {
+    if (!me) return
+    // Settings is large and rarely opened, so it waits until someone points at it.
+    const paths = navItems.filter(item => item.to !== '/settings' && isVisible(item, me)).map(item => item.to)
+    return preloadWhenIdle(can(me, 'view_patients') ? [...paths, '/patients/:id'] : paths)
+  }, [me])
+
   const handleLogout = () => {
     queryClient.clear()
     logout()
@@ -156,7 +163,7 @@ export default function WorkspaceLayout() {
           {navigationFailed && !me && <button type="button" className="link px-2.5 text-left" onClick={() => void reloadNavigation()}>Retry loading navigation</button>}
           {items.map(({ to, label, icon, gap }) => (
             <NavLink key={to} to={to} title={narrow ? label : undefined} aria-label={label} aria-current={isActive(to) ? 'page' : undefined} className={cn('nav-item', gap && 'mt-3.5')}
-              onPointerEnter={() => preloadWorkspacePage(to)} onFocus={() => preloadWorkspacePage(to)}>
+              onPointerEnter={() => void preloadWorkspacePage(to)} onFocus={() => void preloadWorkspacePage(to)}>
               {icon}<span className="nav-label">{label}</span>{count(to)}
             </NavLink>
           ))}

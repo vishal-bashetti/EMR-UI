@@ -89,6 +89,15 @@ Plain and short, sentence case. Buttons say what happens: "Save patient", "Book 
 
 Every control has a name (text, `aria-label` or a `Field`). Every icon-only button has `aria-label`. Clickable things are `<button>` or `<a>`, never a `div`. Keyboard focus is always visible. Touch targets are 44px on a phone; the classes already do this. Text contrast is at least 4.5:1 in both themes.
 
+## Keeping it fast
+
+- `usePatients()` without a search downloads every patient of the clinic. Use it only where that list is on the screen. To find someone while typing use `usePatientSearch(text)`, which asks the server.
+- A list that grows with the clinic is drawn in steps: `rows.slice(0, shown)` with `<ShowMore … />` under it.
+- Two screens that need the same data use the same hook with the same arguments, so it is downloaded once.
+- Do not draw half a page and push it down later. Show `Loading` until the part above is known.
+- A new page goes in `src/workspacePages.ts`, so its code is fetched ahead of time. No `lazy()` inside a page that is lazy already.
+- Pictures: save them at about the size they are shown, twice that at most, four times for print.
+
 ## Two rules about saving
 
 - Saving a lab result replaces the whole record on the server. Always build it with `finishedResult()` (`src/utils/labResults.ts`), or the visit, the price and the date are lost and the test can be billed twice.

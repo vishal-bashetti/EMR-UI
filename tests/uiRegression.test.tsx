@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import type { User } from '../src/types'
 import { QuickAddMenu } from '../src/components/QuickAddMenu'
+import { GlobalSearchModal } from '../src/components/GlobalSearchModal'
 import PatientsPage from '../src/pages/PatientsPage'
 import ConsultationEntryPage from '../src/pages/ConsultationEntryPage'
 import TodayPage from '../src/pages/TodayPage'
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   patients: vi.fn(), create: vi.fn(), appointments: vi.fn(), allergies: vi.fn(),
 }))
 vi.mock('../src/hooks/useUsers', () => ({ useMe: () => ({ data: mocks.me, isPending: mocks.pending }) }))
-vi.mock('../src/api/patients', () => ({ getPatients: mocks.patients, createPatient: mocks.create, deletePatient: vi.fn() }))
+vi.mock('../src/api/patients', () => ({ getPatients: mocks.patients, getPatient: async () => { throw new Error('not found') }, createPatient: mocks.create, deletePatient: vi.fn() }))
 vi.mock('../src/api/appointments', () => ({ getAppointments: mocks.appointments }))
 vi.mock('../src/hooks/useAppointments', () => ({ useUpdateAppointmentStatus: () => ({ mutateAsync: vi.fn() }) }))
 vi.mock('../src/components/DoctorAttentionQueueModal', () => ({ DoctorAttentionQueueModal: () => null }))
@@ -46,6 +47,36 @@ beforeEach(() => {
   mocks.appointments.mockReset().mockResolvedValue([]); mocks.allergies.mockReset().mockResolvedValue([])
 })
 afterEach(cleanup)
+
+describe('quick search', () => {
+  const other = { ...patient, id: 21, last_name: 'Other', opd_number: 'TEST-21' }
+  beforeEach(() => {
+    mocks.me = user(['view_patients'])
+    mocks.patients.mockResolvedValue([other, patient])
+    // jsdom has no layout, so it does not know this one.
+    Element.prototype.scrollIntoView = () => undefined
+  })
+  it('loads no patients until something is typed, then finds a full name', async () => {
+    mount(<GlobalSearchModal isOpen onClose={() => undefined} />)
+    const box = screen.getByRole('combobox')
+    expect(mocks.patients).not.toHaveBeenCalled()
+    await userEvent.type(box, 'synthetic pat')
+    expect(await screen.findByRole('option', { name: /Synthetic Patient/ })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /Synthetic Other/ })).toBeNull()
+    // The server compares one name at a time, so it must only get one word.
+    expect(mocks.patients).toHaveBeenLastCalledWith('synthetic')
+  })
+  it('does not open a chart with Enter while the answer is still on its way', async () => {
+    mount(<GlobalSearchModal isOpen onClose={() => undefined} />)
+    const box = screen.getByRole('combobox')
+    await userEvent.type(box, 'synthetic patient{Enter}')
+    expect(screen.getByTestId('location').textContent).toBe('/')
+    await screen.findByRole('option', { name: /Synthetic Patient/ })
+    await vi.waitFor(() => expect(screen.queryByText('Looking…')).toBeNull())
+    await userEvent.type(box, '{Enter}')
+    expect(screen.getByTestId('location').textContent).toBe('/patients/20')
+  })
+})
 
 describe('consultation entry', () => {
   it('routes the dashboard primary action straight to patient selection', async () => {

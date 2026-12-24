@@ -378,7 +378,7 @@ function PatientPicker({ focus, onPick, onNew }: { focus: boolean; onPick: (pati
     const timer = setTimeout(() => setDebounced(search), 300)
     return () => clearTimeout(timer)
   }, [search])
-  const patients = usePatients(debounced)
+  const patients = usePatients(debounced, { enabled: !!debounced })
   const isSearching = patients.isFetching || search !== debounced
   const found = patients.data ?? []
 
@@ -396,13 +396,14 @@ function PatientPicker({ focus, onPick, onNew }: { focus: boolean; onPick: (pati
         : found.length === 0 ? <p role="status" className="pt-3 text-mute">{t('appointments.noneFound')}</p>
         : (
           <ul className="-mx-2.5 mt-2 max-h-60 overflow-y-auto">
-            {found.map(patient => (
+            {found.slice(0, 30).map(patient => (
               <li key={patient.id}>
                 <button type="button" onClick={() => onPick(patient)} className="menu-item">
                   <span className="min-w-0"><span className="block font-semibold">{patientName(patient)}</span><span className="block text-sm text-mute">{patientFacts(patient)}</span></span>
                 </button>
               </li>
             ))}
+            {found.length > 30 && <li className="px-2.5 py-2 text-mute">and {found.length - 30} more. Type more of the name, or the phone number.</li>}
           </ul>
         ))}
     </div>
@@ -744,7 +745,8 @@ export default function AppointmentsPage() {
   const types = useAppointmentTypes()
   const doctors = useDoctors()
   const appointments = useAppointments(range)
-  const patients = usePatients('', { enabled: can(me, 'view_patients') })
+  // Only the bill form lists all patients.
+  const patients = usePatients(undefined, { enabled: !!billFor && can(me, 'view_patients') })
   const invoices = useInvoices(undefined, range.start_date || selectedDate, range.end_date || selectedDate, { enabled: seesBills })
 
   const checkIn = useUpdateAppointmentStatus()

@@ -1,15 +1,11 @@
-import { lazy, Suspense } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import ConsultationsPage from './ConsultationsPage'
+// Not lazy: a second lazy step inside this lazy page held the note back for another 0.3 seconds.
+import NewVisitPage from './NewVisitPage'
 import { ConsultationPatientPicker } from '../components/ConsultationPatientPicker'
-import { Loading } from '../components/ui'
-
-const NewVisitPage = lazy(() => import('./NewVisitPage'))
 
 export default function ConsultationEntryPage() {
   const [params] = useSearchParams()
-  if (!params.has('patient_id') && params.get('action') === 'start') return <ConsultationPatientPicker />
-  return params.has('patient_id')
-    ? <Suspense fallback={<Loading rows={6} label="Loading consultation…" />}><NewVisitPage /></Suspense>
-    : <ConsultationsPage />
+  if (params.has('patient_id')) return <NewVisitPage />
+  return params.get('action') === 'start' ? <ConsultationPatientPicker /> : <ConsultationsPage />
 }

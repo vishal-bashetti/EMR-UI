@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
+import { useSettled } from '../hooks/useSettled'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
@@ -21,7 +22,7 @@ import { useClinic } from '../hooks/useSettings'
 import { useMe } from '../hooks/useUsers'
 import { pendingLISOrder, completeLISOrder } from '../utils/lisOrderSubmission'
 import { Icons } from '../components/Icons'
-import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, RangeFlag, SearchBox, Sheet, Tabs } from '../components/ui'
+import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, RangeFlag, SearchBox, Sheet, ShowMore, Tabs } from '../components/ui'
 import { rangeStatus } from '../utils/clinical'
 import { cn } from '../utils/cn'
 import { ageSex, fmtDate, fmtMoney, fmtShortDate, patientName, plural, utc } from '../utils/format'
@@ -41,20 +42,14 @@ function unitAndRange(result: LabResult, catalog?: LabCatalogItem[]) {
   }
 }
 
+/** Patients drawn at a time. */
+const PAGE = 50
+
 const pendingOrders = (queue?: LabQueueResponseItem[]) => queue?.filter(item => item.lab_result.status === 'Pending') ?? []
 const patientFacts = (patient?: Patient | null) => patient ? [ageSex(patient), patient.opd_number || `ID ${patient.id}`].filter(Boolean).join(', ') : ''
 const serverDetail = (error: unknown) => {
   const detail = isAxiosError(error) ? (error.response?.data as { detail?: unknown } | undefined)?.detail : undefined
   return typeof detail === 'string' ? detail : undefined
-}
-
-function useSettled(value: string) {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), 300)
-    return () => clearTimeout(timer)
-  }, [value])
-  return settled
 }
 
 /* ─── Order a test ─── */
@@ -226,13 +221,14 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
   const [deleting, setDeleting] = useState<LabQueueResponseItem | null>(null)
   const form = useRef<HTMLFormElement>(null)
 
-  const pending = pendingOrders(queue.data)
-  const groups = [...pending.reduce((map, item) => {
+  const [shown, setShown] = useState(PAGE)
+
+  const groups = useMemo(() => [...pendingOrders(queue.data).reduce((map, item) => {
     const patientId = item.patient?.id ?? item.lab_result.patient_id
     const group = map.get(patientId) ?? { patientId, patient: item.patient, tests: [] }
     group.tests.push(item)
     return map.set(patientId, group)
-  }, new Map<number, PendingGroup>()).values()]
+  }, new Map<number, PendingGroup>()).values()], [queue.data])
   const nameOf = (group: PendingGroup) => patientName(group.patient, `Patient ${group.patientId}`)
   const wanted = search.trim().toLowerCase()
   const visible = groups.filter(group => !wanted || [nameOf(group), group.patient?.opd_number, group.patient?.contact_number, ...group.tests.map(test => test.lab_result.test_name)].filter(Boolean).join(' ').toLowerCase().includes(wanted))
@@ -297,9 +293,9 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
       {!groups.length ? <Empty title="No tests are waiting for a result" sub="A test appears here as soon as it is ordered." /> : (
         <div className="grid min-h-0 flex-1 divide-line md:grid-cols-[minmax(250px,330px)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:divide-x">
           <div className={cn('min-w-0 md:overflow-y-auto', isWriting && 'max-md:hidden')}>
-            <SearchBox value={search} onChange={setSearch} label="Find by patient, OPD number, phone or test" placeholder="Patient or test" className="m-3" />
+            <SearchBox value={search} onChange={value => { setSearch(value); setShown(PAGE) }} label="Find by patient, OPD number, phone or test" placeholder="Patient or test" className="m-3" />
             <ul aria-label="Patients with tests waiting for a result" className="divide-y divide-line">
-              {visible.map(group => {
+              {visible.slice(0, shown).map(group => {
                 const isOpen = group.patientId === open?.patientId
                 const started = typed(group.tests).length
                 return (
@@ -314,6 +310,7 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
                 )
               })}
             </ul>
+            <ShowMore shown={shown} total={visible.length} step={PAGE} onMore={() => setShown(shown + PAGE)} />
             {!visible.length && <Empty title="No order matches" action={<button type="button" className="btn" onClick={() => setSearch('')}>Show all orders</button>} />}
           </div>
 
@@ -393,7 +390,7 @@ function FinishedResults({ isActive }: { isActive: boolean }) {
   const [date, setDate] = useState(new Date().toISOString().split('T')[0])
   const [printingId, setPrintingId] = useState<number | null>(null)
 
-  const patients = usePatients(settledSearch || undefined, { enabled: isActive })
+  const patients = usePatients(settledSearch, { enabled: isActive && !!settledSearch })
   const ofPatient = useLabResults(patient?.id, { enabled: isActive })
   const ofDate = useLabResultsByDate(!patient && date ? date : undefined, { enabled: isActive })
   const source = patient ? ofPatient : ofDate
@@ -505,7 +502,7 @@ export default function LabDashboardPage() {
   const { data: me } = useMe()
   const [params, setParams] = useSearchParams()
   const [view, setView] = useState<View>('queue')
-  const queue = useLabQueue(undefined, { enabled: view === 'queue' })
+  const queue = useLabQueue('Pending', { enabled: view === 'queue' })
   const waiting = queue.data ? pendingOrders(queue.data).length : null
 
   // The same permissions the API asks for.

@@ -4,8 +4,8 @@ import type { Patient, PatientInput } from '../types'
 export const getPatients = (search?: string): Promise<Patient[]> =>
   api.get<Patient[]>('/patients/', { params: search ? { search } : {} }).then((r) => r.data)
 
-export const getPatient = (id: number): Promise<Patient> =>
-  api.get<Patient>(`/patients/${id}`).then((r) => r.data)
+export const getPatient = (id: number, options?: { quiet?: boolean }): Promise<Patient> =>
+  api.get<Patient>(`/patients/${id}`, options).then((r) => r.data)
 
 export const createPatient = (data: PatientInput): Promise<Patient> =>
   api.post<Patient>('/patients/', data).then((r) => r.data)

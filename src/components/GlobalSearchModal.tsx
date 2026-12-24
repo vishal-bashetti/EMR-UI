@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { createPortal } from 'react-dom'
-import { usePatients } from '../hooks/usePatients'
+import { usePatientSearch } from '../hooks/usePatients'
 import { useMe } from '../hooks/useUsers'
 import { getAppointments } from '../api/appointments'
 import { can, localDate } from '../utils/workflow'
@@ -30,7 +30,7 @@ function SearchPanel({ onClose, onOpenNewPatient }: GlobalSearchModalProps) {
   const { data: me } = useMe()
   const seesPatients = can(me, 'view_patients')
   const seesAppointments = can(me, 'view_appointments')
-  const { data: patients = [], isError: patientsFailed, isPending: patientsPending, refetch } = usePatients(undefined, { enabled: seesPatients })
+  const { found: patients, isLooking, isError: patientsFailed, refetch } = usePatientSearch(query, seesPatients)
   // The server answers oldest first, so without dates a busy clinic would only ever find its first appointments.
   // Earlier ones are in the patient's chart.
   const [ahead] = useState(() => {
@@ -51,7 +51,7 @@ function SearchPanel({ onClose, onOpenNewPatient }: GlobalSearchModalProps) {
     const matches = (...parts: unknown[]) => parts.filter(Boolean).join(' ').toLowerCase().includes(wanted)
     const found: Item[] = []
     if (wanted) {
-      patients.filter(p => matches(p.first_name, p.last_name, p.opd_number, p.contact_number, p.email, p.id)).slice(0, 6).forEach(p => found.push({
+      patients.slice(0, 6).forEach(p => found.push({
         id: `pat-${p.id}`, group: 'Patients', lead: Icons.user, title: patientName(p), sub: [ageSex(p), p.opd_number, p.contact_number].filter(Boolean).join(', '), go: open(`/patients/${p.id}`),
       }))
       appointments.filter(a => matches(a.patient?.first_name, a.patient?.last_name, a.patient?.opd_number, a.token_number, a.doctor?.username, a.status)).slice(0, 4).forEach(a => found.push({
@@ -84,7 +84,12 @@ function SearchPanel({ onClose, onOpenNewPatient }: GlobalSearchModalProps) {
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (items.length) setSelected((current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length)
-    } else if (event.key === 'Enter') { event.preventDefault(); items[current]?.go() }
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      const item = items[current]
+      // The list can still move while patients are looked up, and Enter must not open somebody else's chart.
+      if (item && (!isLooking || item.group === 'Go to')) item.go()
+    }
   }
 
   return (
@@ -99,8 +104,8 @@ function SearchPanel({ onClose, onOpenNewPatient }: GlobalSearchModalProps) {
         </div>
         <div ref={list} id="global-search-results" role="listbox" aria-label="Results" className="min-h-0 flex-1 overflow-y-auto p-2">
           {patientsFailed && <LoadError what="patients" onRetry={() => void refetch()} className="m-2" />}
-          {query.trim() && seesPatients && patientsPending && <p role="status" className="px-3 py-2 text-mute">Looking…</p>}
-          {query.trim() && !patientsFailed && !(seesPatients && patientsPending) && !items.some(item => item.group !== 'Go to' || !(seesPatients || seesAppointments)) && <p className="px-3 py-2 text-mute">{seesPatients || seesAppointments ? 'No patient or appointment' : 'No page'} matches “{query.trim()}”.</p>}
+          {isLooking && <p role="status" className="px-3 py-2 text-mute">Looking…</p>}
+          {query.trim() && !patientsFailed && !isLooking && !items.some(item => item.group !== 'Go to' || !(seesPatients || seesAppointments)) && <p className="px-3 py-2 text-mute">{seesPatients || seesAppointments ? 'No patient or appointment' : 'No page'} matches “{query.trim()}”.</p>}
           {items.map((item, index) => (
             <div key={item.id}>
               {item.group !== items[index - 1]?.group && <p className="px-3 pt-3 pb-1 text-sm text-mute">{item.group}</p>}

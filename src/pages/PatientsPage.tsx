@@ -11,7 +11,7 @@ import { can } from '../utils/workflow'
 import { ageSex, fmtDate, patientName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
 import { PatientQuickPreviewDrawer } from '../components/PatientQuickPreviewDrawer'
-import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, SearchBox, Sheet } from '../components/ui'
+import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, SearchBox, Sheet, ShowMore } from '../components/ui'
 import type { Patient } from '../types'
 
 interface PatientFormState {
@@ -213,12 +213,7 @@ export default function PatientsPage() {
               </tbody>
             </table>
           )}
-        {!isError && visibleCount < rows.length && (
-          <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3">
-            <button type="button" className="btn" onClick={() => setVisibleCount(count => count + PAGE)}>Show {PAGE} more</button>
-            <span className="text-mute">{visibleCount} of {rows.length} shown</span>
-          </div>
-        )}
+        {!isError && <ShowMore shown={visibleCount} total={rows.length} step={PAGE} onMore={() => setVisibleCount(count => count + PAGE)} />}
       </Sheet>
 
       {showForm && canCreatePatients && (

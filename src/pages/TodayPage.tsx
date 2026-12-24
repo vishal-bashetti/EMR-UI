@@ -3,9 +3,9 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import api from '../api/axios'
+import { useLabQueue } from '../hooks/useLabResults'
 import { getAppointments } from '../api/appointments'
 import { getAllergies } from '../api/clinicalHistory'
-import { getLabQueue } from '../api/labResults'
 import { getClinicAttentionQueue } from '../api/patientBrain'
 import { useUpdateAppointmentStatus } from '../hooks/useAppointments'
 import { useMe } from '../hooks/useUsers'
@@ -60,7 +60,7 @@ function NowCard({ row, kind, clinical }: { row?: Appointment; kind: 'now' | 'ne
 }
 
 export default function TodayPage() {
-  const { data: me } = useMe()
+  const { data: me, isPending: userPending } = useMe()
   const navigate = useNavigate()
   const now = useNow()
   const [date, setDate] = useState(localDate())
@@ -87,11 +87,8 @@ export default function TodayPage() {
     }).then(r => r.data),
     enabled: seesClinical,
   })
-  const labOrders = useQuery({
-    queryKey: ['labQueue', 'pending'],
-    queryFn: () => getLabQueue('Pending'),
-    enabled: seesClinical,
-  })
+  // The same list as the Labs page, so going there needs no second download.
+  const labOrders = useLabQueue('Pending', { enabled: seesClinical, refetchInterval: false, staleTime: 60_000 })
   const attentionDay = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
   const attention = useQuery({
     queryKey: ['clinicAttentionQueue', attentionDay, 1],
@@ -152,6 +149,8 @@ export default function TodayPage() {
         {clinical && can(me, 'view_patients') && <button type="button" onClick={() => navigate('/visits/new?action=start')} className="btn">New consultation</button>}
       </PageHead>
 
+      {/* Until the queue is here nobody knows what goes above it. Drawing the rest first made the page jump. */}
+      {userPending || appointments.isLoading ? <Sheet label="Queue"><Loading rows={8} label="Loading the queue…" className="py-5" /></Sheet> : <>
       {showNow && (
         <section aria-label="Now and next" className="sheet mb-4 grid divide-line max-md:divide-y md:grid-cols-[1.15fr_1fr] md:divide-x">
           <NowCard row={current} kind="now" clinical={clinical} />
@@ -173,8 +172,7 @@ export default function TodayPage() {
             { key: 'finished', label: 'Finished', count: count('finished') },
           ]} />
 
-          {appointments.isLoading ? <Loading rows={6} label="Loading the queue…" />
-            : appointments.isError ? <LoadError what="the queue" onRetry={() => void appointments.refetch()} className="mt-5" />
+          {appointments.isError ? <LoadError what="the queue" onRetry={() => void appointments.refetch()} className="mt-5" />
             : filtered.length === 0 ? (
               rows.length === 0
                 ? <Empty title="No appointments on this day" sub="Walk-ins and booked patients appear here as soon as they are added." />
@@ -248,6 +246,7 @@ export default function TodayPage() {
           </aside>
         )}
       </div>
+      </>}
 
       <DoctorAttentionQueueModal isOpen={isAttentionQueueOpen} onClose={() => setIsAttentionQueueOpen(false)} />
     </div>

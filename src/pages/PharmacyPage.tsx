@@ -4,7 +4,7 @@ import { toast } from 'react-toastify'
 import api from '../api/axios'
 import { useMe } from '../hooks/useUsers'
 import { Icons } from '../components/Icons'
-import { Dose, Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, Tabs } from '../components/ui'
+import { Dose, Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, ShowMore, Tabs } from '../components/ui'
 import { cn } from '../utils/cn'
 import { ageSex, fmtDateTime, fmtShortDate, fmtTime, patientName, personName, plural, utc } from '../utils/format'
 import { can, localDate } from '../utils/workflow'
@@ -35,6 +35,9 @@ interface PharmacyOrder {
 }
 
 type Stage = 'waiting' | 'processing' | 'fulfilled' | 'picked up' | 'cancelled'
+
+/** Older prescriptions drawn at a time. */
+const PAGE = 50
 
 const stages: Stage[] = ['waiting', 'processing', 'fulfilled', 'picked up', 'cancelled']
 const stageName: Record<Stage, string> = { waiting: 'Waiting', processing: 'Being prepared', fulfilled: 'Ready to collect', 'picked up': 'Collected', cancelled: 'Cancelled' }
@@ -101,6 +104,7 @@ export default function PharmacyPage() {
   const [filter, setFilter] = useState<'all' | Stage>('all')
   const [search, setSearch] = useState('')
   const [openId, setOpenId] = useState<number | null>(null)
+  const [shown, setShown] = useState(PAGE)
   // On a phone the queue and the prescription take turns.
   const [isReading, setIsReading] = useState(false)
   const [cancelling, setCancelling] = useState<PharmacyOrder | null>(null)
@@ -142,13 +146,15 @@ export default function PharmacyPage() {
   // Today is worked through first come, first served. Older ones stay below, newest first.
   const today = visible.filter(isToday).sort((a, b) => rank(a) - rank(b) || +new Date(a.date_prescribed) - +new Date(b.date_prescribed))
   const earlier = visible.filter(order => !isToday(order)).sort((a, b) => +new Date(b.date_prescribed) - +new Date(a.date_prescribed))
+  // Prescriptions nobody collected pile up over the months, so the older ones are drawn in steps.
+  const earlierShown = earlier.slice(0, shown)
   const listed = [...today, ...earlier]
 
   // Once one is open it stays open while the list refreshes, so nobody acts on another patient's by mistake.
   const open = orders.find(order => order.id === openId)
   if (openId === null && listed.length) setOpenId(listed[0].id)
 
-  const showFirstOf = (next: 'all' | Stage) => { setFilter(next); setOpenId(null); setIsReading(false) }
+  const showFirstOf = (next: 'all' | Stage) => { setFilter(next); setShown(PAGE); setOpenId(null); setIsReading(false) }
   const step = open && nextStep[stageOf(open)]
   const canCancel = !!open && ['waiting', 'processing'].includes(stageOf(open))
 
@@ -190,9 +196,10 @@ export default function PharmacyPage() {
             {orders.length === 0 ? <Empty title="No prescriptions" sub="A prescription appears here when the doctor signs the visit." /> : (
               <div className="grid min-h-0 flex-1 divide-line md:grid-cols-[minmax(250px,330px)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:divide-x">
                 <div className={cn('min-w-0 md:overflow-y-auto', isReading && 'max-md:hidden')}>
-                  <SearchBox value={search} onChange={setSearch} label="Find by patient name or OPD number" placeholder="Patient name or OPD number" className="mx-3 mt-3 mb-1" />
+                  <SearchBox value={search} onChange={value => { setSearch(value); setShown(PAGE) }} label="Find by patient name or OPD number" placeholder="Patient name or OPD number" className="mx-3 mt-3 mb-1" />
                   {group('Today', today)}
-                  {group('Before today', earlier)}
+                  {group('Before today', earlierShown)}
+                  <ShowMore shown={earlierShown.length} total={earlier.length} step={PAGE} onMore={() => setShown(shown + PAGE)} />
                   {visible.length === 0 && <Empty title={wanted ? 'No patient matches' : 'None right now'} action={<button type="button" className="btn" onClick={() => { setSearch(''); showFirstOf('all') }}>Show all</button>} />}
                 </div>
 

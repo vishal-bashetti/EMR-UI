@@ -7,7 +7,7 @@ import { can, consultationPath, localDate, worklistStage } from '../utils/workfl
 import { ageSex, fmtTime, patientName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
 import { Icons } from './Icons'
-import { Empty, Loading, LoadError, Notice, PageHead, SearchBox, Sheet } from './ui'
+import { Empty, Loading, LoadError, Notice, PageHead, SearchBox, Sheet, ShowMore } from './ui'
 import type { Appointment, User } from '../types'
 
 const PAGE = 30
@@ -107,12 +107,7 @@ export function ConsultationPatientPicker() {
                     facts={[ageSex(patient), patient.opd_number || `Patient ID ${patient.id}`, patient.contact_number].filter(Boolean).join(', ')} />
                 ))}
               </ul>
-              {visibleCount < found.length && (
-                <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3">
-                  <button type="button" className="btn" onClick={() => setVisibleCount(shown => shown + PAGE)}>Show {PAGE} more</button>
-                  <span className="text-mute">{visibleCount} of {found.length} shown</span>
-                </div>
-              )}
+              <ShowMore shown={visibleCount} total={found.length} step={PAGE} onMore={() => setVisibleCount(shown => shown + PAGE)} />
             </section>
           )}
       </Sheet>
