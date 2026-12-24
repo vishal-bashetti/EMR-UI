@@ -1,24 +1,23 @@
 import { useTranslation } from 'react-i18next'
 import { SUPPORTED_LANGUAGES } from '../i18n'
+import { Icons } from './Icons'
 
-export default function LanguageSwitcher() {
+/** compact: one button that names the other language. Otherwise a normal list. */
+export default function LanguageSwitcher({ compact }: { compact?: boolean }) {
   const { i18n, t } = useTranslation()
   const current = (i18n.language || 'en').split('-')[0]
+  const next = SUPPORTED_LANGUAGES[(SUPPORTED_LANGUAGES.findIndex(item => item.code === current) + 1) % SUPPORTED_LANGUAGES.length]
 
+  if (compact) return (
+    <button type="button" className="nav-item" title={next.label} aria-label={`${t('language.label')}: ${next.label}`} onClick={() => void i18n.changeLanguage(next.code)}>
+      {Icons.language}<span className="nav-label" lang={next.code}>{next.label}</span>
+    </button>
+  )
   return (
-    <div className="px-3 py-2">
-      <label htmlFor="workspace-language" className="text-slate-500 text-xs font-medium block mb-1.5">
-        {t('language.label')}
-      </label>
-      <select
-        id="workspace-language"
-        value={current}
-        onChange={(e) => i18n.changeLanguage(e.target.value)}
-        className="w-full bg-white text-slate-600 text-sm rounded-lg px-2.5 py-2 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500 cursor-pointer"
-      >
-        {SUPPORTED_LANGUAGES.map((l) => (
-          <option key={l.code} value={l.code}>{l.label}</option>
-        ))}
+    <div>
+      <label htmlFor="workspace-language" className="field-label">{t('language.label')}</label>
+      <select id="workspace-language" value={current} onChange={event => void i18n.changeLanguage(event.target.value)} className="input">
+        {SUPPORTED_LANGUAGES.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
       </select>
     </div>
   )

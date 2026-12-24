@@ -1,26 +1,32 @@
+import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getAllergies, getImmunizations, getMedications, getProblems, getHistoryPrescriptions } from '../api/clinicalHistory'
 import { ClinicalHistoryEntry } from './ClinicalHistoryEntry'
+import type { HistoryKind } from './ClinicalHistoryEntry'
 import { useMe } from '../hooks/useUsers'
 import { can } from '../utils/workflow'
+import { doseFrom } from '../utils/clinical'
+import { fmtDate, plural } from '../utils/format'
+import { Dose, LoadError, Loading, Notice, Sheet } from './ui'
 
-function HistorySection({ title, loading, error, empty, children, action }: {
-  title: string
-  loading: boolean
-  error: boolean
-  empty: boolean
-  children: React.ReactNode
-  action?: React.ReactNode
+function HistorySection({ title, query, empty, children, action, sub }: {
+  title: string; query: { isPending: boolean; isError: boolean; refetch: () => unknown }; empty: boolean; children: ReactNode; action?: ReactNode; sub?: string
 }) {
-  return <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-    <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-    {loading ? <p className="mt-3 text-sm text-slate-500">Loading…</p>
-      : error ? <p role="alert" className="mt-3 text-sm text-red-700">Could not load this section.</p>
-      : empty ? <p className="mt-3 text-sm text-slate-500">No records documented. Review with the patient.</p>
-      : <div className="mt-3 divide-y divide-slate-100">{children}</div>}
-    {action}
-  </section>
+  return (
+    <Sheet title={title} sub={sub} actions={action}>
+      {query.isPending ? <Loading rows={2} /> : query.isError ? <LoadError what={title.toLowerCase()} onRetry={() => void query.refetch()} />
+        : empty ? <p className="sheet-pad text-mute">None recorded. Ask the patient.</p>
+        : <ul className="sheet-pad divide-y divide-line">{children}</ul>}
+    </Sheet>
+  )
 }
+
+const Row = ({ name, state, children, off }: { name: string; state?: ReactNode; children?: ReactNode; off?: boolean }) => (
+  <li className="flex items-start justify-between gap-3 py-2.5 first:pt-1">
+    <div className="min-w-0"><p className={off ? 'text-mute' : 'font-semibold'}>{name}</p>{children && <p className="text-sm text-mute">{children}</p>}</div>
+    {state && <span className="flex-none text-sm text-mute">{state}</span>}
+  </li>
+)
 
 export function ClinicalHistory({ patientId }: { patientId: number }) {
   const { data: me } = useMe()
@@ -30,53 +36,52 @@ export function ClinicalHistory({ patientId }: { patientId: number }) {
   const medications = useQuery({ queryKey: ['clinicalHistory', patientId, 'medications'], queryFn: () => getMedications(patientId) })
   const immunizations = useQuery({ queryKey: ['clinicalHistory', patientId, 'immunizations'], queryFn: () => getImmunizations(patientId) })
   const activeAllergies = allergies.data?.filter(item => item.status === 'Active') ?? []
-  const activeProblems = problems.data?.filter(item => item.status !== 'Resolved') ?? []
-  const activeMedications = medications.data?.filter(item => item.status === 'Active') ?? []
+  const add = (kind: HistoryKind) => can(me, 'manage_clinical') && <ClinicalHistoryEntry key={`${kind}-${patientId}`} patientId={patientId} kind={kind} />
+  const issued = [...(prescriptions.data ?? [])].filter(item => item.items.length).sort((a, b) => b.date_prescribed.localeCompare(a.date_prescribed) || b.id - a.id)
 
-  return <div className="space-y-4" aria-label="Clinical history">
-    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-      {allergies.isLoading ? 'Checking allergy records…'
-        : allergies.isError ? 'Allergy records could not be loaded. Confirm directly with the patient.'
-        : activeAllergies.length ? `${activeAllergies.length} active allergy record${activeAllergies.length === 1 ? '' : 's'}. Review before prescribing.`
-        : 'Allergy status has not been explicitly reviewed. No recorded allergy does not mean no known allergies.'}
+  return (
+    <div className="grid gap-4" aria-label="Clinical history">
+      {!allergies.isPending && !activeAllergies.length && (
+        <Notice tone="warn">{allergies.isError ? 'Allergy records could not be loaded. Confirm directly with the patient.' : 'Allergy status has not been explicitly reviewed. No recorded allergy does not mean no known allergies.'}</Notice>
+      )}
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <div className="grid gap-4">
+        <HistorySection title="Allergies" query={allergies} empty={!allergies.data?.length} action={add('allergy')}>
+          {allergies.data?.map(item => <Row key={item.id} name={item.allergen} off={item.status !== 'Active'} state={item.status === 'Active' ? item.severity : item.status}>{item.reaction && `Reaction: ${item.reaction}`}</Row>)}
+        </HistorySection>
+        <HistorySection title="Medicines" query={medications} empty={!medications.data?.length} action={add('medication')}>
+          {medications.data?.map(item => {
+            const dose = doseFrom(item.frequency)
+            return <Row key={item.id} name={item.drug_name} off={item.status !== 'Active'} state={<span className="grid justify-items-end gap-1">{dose && <Dose {...dose} />}{item.status !== 'Active' && item.status}</span>}>{[item.dosage, item.route, !dose && item.frequency].filter(Boolean).join(', ')}</Row>
+          })}
+        </HistorySection>
+        </div>
+        <div className="grid gap-4">
+        <HistorySection title="Medical problems" query={problems} empty={!problems.data?.length} action={add('problem')}>
+          {problems.data?.map(item => <Row key={item.id} name={item.title} off={item.status === 'Resolved'} state={item.status}>{[item.onset_date && `Since ${fmtDate(item.onset_date)}`, item.icd_code && `ICD ${item.icd_code}`].filter(Boolean).join(', ')}</Row>)}
+        </HistorySection>
+        <HistorySection title="Vaccines" query={immunizations} empty={!immunizations.data?.length} action={add('immunization')}>
+          {immunizations.data?.map(item => <Row key={item.id} name={item.vaccine_name} state={fmtDate(item.administered_date)}>{[item.lot_number && `Lot ${item.lot_number}`, item.site, item.notes].filter(Boolean).join(', ')}</Row>)}
+        </HistorySection>
+        </div>
+      </div>
+      <Sheet title="Prescriptions from consultations" sub="Confirm current use with the patient.">
+        {prescriptions.isPending ? <Loading rows={3} /> : prescriptions.isError ? <LoadError what="past prescriptions" onRetry={() => void prescriptions.refetch()} />
+          : !issued.length ? <p className="sheet-pad text-mute">No medicine has been prescribed here yet.</p>
+          : issued.map((item, index) => (
+            <details key={item.id} open={index === 0} className="border-t border-line px-5 py-3 first-of-type:border-t-0 max-md:px-4">
+              <summary><span className="font-semibold">{fmtDate(item.date_prescribed)}</span> <span className="text-mute">{plural(item.items.length, 'medicine')}, prescription {item.id}{item.status && `, ${item.status.toLowerCase()}`}</span></summary>
+              <ul className="mt-1.5 divide-y divide-line">
+                {item.items.map(medicine => (
+                  <li key={medicine.id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="min-w-0"><span className="font-medium">{medicine.molecule || medicine.name || 'Unnamed medicine'}</span><span className="block text-sm text-mute">{[medicine.when, medicine.details].filter(Boolean).join(', ')}</span></span>
+                    <Dose morning={medicine.morning} afternoon={medicine.afternoon} evening={medicine.evening} night={medicine.night} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+      </Sheet>
     </div>
-    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-      <HistorySection title="Allergies" loading={allergies.isLoading} error={allergies.isError} empty={!allergies.data?.length}>
-        {allergies.data?.map(item => <div key={item.id} className="py-3">
-          <div className="flex justify-between gap-3"><strong className="text-sm text-slate-900">{item.allergen}</strong><span className="text-xs text-slate-500">{item.status} · {item.severity}</span></div>
-          {item.reaction && <p className="text-sm text-slate-600">Reaction: {item.reaction}</p>}
-        </div>)}
-      </HistorySection>
-      <HistorySection title="Medical problems" loading={problems.isLoading} error={problems.isError} empty={!problems.data?.length}>
-        {problems.data?.map(item => <div key={item.id} className="py-3">
-          <div className="flex justify-between gap-3"><strong className="text-sm text-slate-900">{item.title}</strong><span className="text-xs text-slate-500">{item.status}</span></div>
-          {(item.icd_code || item.onset_date) && <p className="text-xs text-slate-500">{[item.icd_code, item.onset_date].filter(Boolean).join(' · ')}</p>}
-        </div>)}
-        {activeProblems.length === 0 && <p className="text-xs text-slate-500">No active problem is recorded.</p>}
-      </HistorySection>
-      <HistorySection title="Medication history" loading={medications.isLoading} error={medications.isError} empty={!medications.data?.length} action={can(me, 'manage_clinical') && <ClinicalHistoryEntry key={`medication-${patientId}`} patientId={patientId} kind="medication" />}>
-        {medications.data?.map(item => <div key={item.id} className="py-3">
-          <div className="flex justify-between gap-3"><strong className="text-sm text-slate-900">{item.drug_name}</strong><span className="text-xs text-slate-500">{item.status}</span></div>
-          <p className="text-sm text-slate-600">{[item.dosage, item.route, item.frequency].filter(Boolean).join(' · ')}</p>
-        </div>)}
-        {activeMedications.length === 0 && <p className="text-xs text-slate-500">No active medication is recorded.</p>}
-      </HistorySection>
-      <HistorySection title="Immunizations" loading={immunizations.isLoading} error={immunizations.isError} empty={!immunizations.data?.length} action={can(me, 'manage_clinical') && <ClinicalHistoryEntry key={`immunization-${patientId}`} patientId={patientId} kind="immunization" />}>
-        {immunizations.data?.map(item => <div key={item.id} className="py-3 flex justify-between gap-3">
-          <strong className="text-sm text-slate-900">{item.vaccine_name}</strong>
-          <span className="text-xs text-slate-500">{item.administered_date}</span>
-        </div>)}
-      </HistorySection>
-      <div className="xl:col-span-2"><HistorySection title="Consultation prescriptions" loading={prescriptions.isLoading} error={prescriptions.isError} empty={!prescriptions.data?.some(p => p.items.length)}>
-        <p className="pb-3 text-xs text-slate-500">Prescription history from consultations. Confirm current use with the patient.</p>
-        {[...(prescriptions.data || [])].sort((a, b) => b.date_prescribed.localeCompare(a.date_prescribed) || b.id - a.id).filter(p => p.items.length).map(p => <div key={p.id} className="py-3">
-          <div className="mb-2 text-xs font-semibold text-slate-500">{new Date(p.date_prescribed).toLocaleDateString('en-GB')} · Prescription #{p.id}{p.status && ` · ${p.status}`}</div>
-          {p.items.map(item => <div key={item.id} className="py-2"><strong className="text-sm text-slate-900">{item.molecule || item.name || 'Unnamed medicine'}</strong>
-            <p className="text-sm text-slate-600">{[['Morning', item.morning], ['Afternoon', item.afternoon], ['Evening', item.evening], ['Night', item.night]].filter(([, value]) => value && value !== '0').map(([label, value]) => `${label}: ${value}`).join(' · ')}</p>
-            {(item.when || item.details) && <p className="text-xs text-slate-500">{[item.when, item.details].filter(Boolean).join(' · ')}</p>}
-          </div>)}
-        </div>)}
-      </HistorySection></div>
-    </div>
-  </div>
+  )
 }

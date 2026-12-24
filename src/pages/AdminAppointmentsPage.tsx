@@ -1,101 +1,75 @@
-import { useTranslation } from 'react-i18next'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAppointments } from '../hooks/useAppointments'
-import { Avatar } from '../components/Layout'
+import { useMe } from '../hooks/useUsers'
+import { can, localDate } from '../utils/workflow'
+import { ageSex, fmtDate, fmtDay, fmtTime, patientName, personName, plural } from '../utils/format'
+import { cn } from '../utils/cn'
+import { Empty, Loading, LoadError, Notice, PageHead, SearchBox, Sheet, VisitStatus } from '../components/ui'
+import type { Appointment } from '../types'
 
-function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = {
-    Scheduled: 'bg-blue-100 text-blue-700',
-    Completed: 'bg-emerald-100 text-emerald-700',
-    Cancelled: 'bg-red-100 text-red-600',
-  }
-  return (
-    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${map[status] || 'bg-slate-100 text-slate-600'}`}>
-      {status}
-    </span>
-  )
-}
+/** The API sends at most this many appointments per request, earliest first. */
+const API_LIMIT = 500
 
 export default function AdminAppointmentsPage() {
-  const { t } = useTranslation()
-  const { data: appointments, isLoading } = useAppointments()
-
-  const now = new Date()
+  const { data: me } = useMe()
   const threeMonthsFromNow = new Date()
-  threeMonthsFromNow.setMonth(now.getMonth() + 3)
+  threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + 3)
+  // Asking for these dates only: without them the server sends the oldest appointments of the clinic first.
+  const appointments = useAppointments({ start_date: localDate(), end_date: localDate(threeMonthsFromNow) })
+  const [search, setSearch] = useState('')
 
-  const next3MonthsAppts = appointments?.filter((a) => {
-    const d = new Date(a.appointment_time)
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-    return d >= startOfToday && d <= threeMonthsFromNow
-  }).sort((a, b) => new Date(a.appointment_time).getTime() - new Date(b.appointment_time).getTime()) || []
+  const upcoming = [...(appointments.data ?? [])].sort((a, b) => +new Date(a.appointment_time) - +new Date(b.appointment_time))
+
+  const wanted = search.trim().toLowerCase()
+  const shown = upcoming.filter(row => !wanted || [
+    row.patient?.first_name, row.patient?.last_name, row.patient?.opd_number, row.patient?.contact_number, row.doctor?.username, personName(row.doctor?.username), row.status,
+  ].filter(Boolean).join(' ').toLowerCase().includes(wanted))
+  const days = shown.reduce((map, row) => {
+    const day = localDate(new Date(row.appointment_time))
+    return map.set(day, [...(map.get(day) ?? []), row])
+  }, new Map<string, Appointment[]>())
+  const isCut = (appointments.data?.length ?? 0) >= API_LIMIT
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      {/* Header */}
-      <div className="mb-8 flex items-start justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Appointments
-          </h1>
-          <p className="text-slate-500 text-sm mt-1">Appointments scheduled within the next 3 months</p>
-        </div>
-      </div>
+    <div className="page">
+      <PageHead title="Next 3 months" sub={appointments.isSuccess ? `${plural(upcoming.length, 'appointment')} from today to ${fmtDate(threeMonthsFromNow)}` : ' '}>
+        <Link to="/appointments" className="btn">Open calendar</Link>
+      </PageHead>
 
-      {/* List */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Upcoming Appointments</h2>
-          </div>
-          <span className="text-xs text-slate-500 bg-white border border-slate-200 px-3 py-1 rounded-full font-medium shadow-sm">
-            Total: {next3MonthsAppts.length}
-          </span>
-        </div>
-
-        {isLoading ? (
-          <div className="flex justify-center items-center py-16">
-            <div className="w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
-          </div>
-        ) : !next3MonthsAppts.length ? (
-          <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-10 h-10 mb-3 opacity-40">
-              <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
-            </svg>
-            <p className="text-sm font-medium">No appointments found</p>
-            <p className="text-xs mt-1">There are no appointments scheduled for the next 3 months.</p>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {next3MonthsAppts.map((appt) => {
-              const dt = new Date(appt.appointment_time)
-              const patientName = [appt.patient?.first_name, appt.patient?.last_name].filter(Boolean).join(' ')
-              return (
-                <div key={appt.id} className="px-6 py-4 flex items-center gap-4 hover:bg-slate-50 transition-colors">
-                  <Avatar name={patientName || '?'} />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-slate-800 truncate">
-                      {patientName || 'Unknown Patient'}
-                    </p>
-                    <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3 h-3"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                      Dr. {appt.doctor?.username}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-xs font-medium text-slate-600">
-                      {dt.toLocaleDateString('en-GB')}
-                    </p>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      {dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
-                    </p>
-                  </div>
-                  <StatusBadge status={appt.status} />
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
+      <Sheet title="Upcoming appointments" actions={<SearchBox value={search} onChange={setSearch} label="Filter by patient, phone, OPD number, doctor or status" placeholder="Filter this list" className="w-60 max-md:flex-1" />}>
+        {isCut && <Notice tone="warn" role="status" className="mx-5 mb-4">Only the first {API_LIMIT} appointments are listed. The calendar shows the later ones.</Notice>}
+        {appointments.isPending ? <Loading rows={6} label="Loading appointments…" />
+          : appointments.isError ? <LoadError what="appointments" onRetry={() => void appointments.refetch()} />
+          : upcoming.length === 0 ? (isCut ? null : <Empty title="No appointments in the next 3 months" sub="Appointments appear here as soon as they are booked." />)
+          : shown.length === 0 ? <Empty title="No appointments match" action={<button type="button" onClick={() => setSearch('')} className="btn">Show all appointments</button>} />
+          : (
+            <table className="data-table is-cards">
+              <thead><tr><th>Time</th><th>Patient</th><th>Visit</th><th>Doctor</th><th>Status</th></tr></thead>
+              {[...days].map(([day, rows]) => (
+                <tbody key={day}>
+                  <tr className="bg-well"><th scope="rowgroup" colSpan={5} className="border-t border-line !text-base !font-semibold !text-ink max-md:col-span-2 max-md:!border-0 max-md:!p-0 max-md:text-left">{fmtDay(day)}<span className="font-normal text-mute">, {plural(rows.length, 'appointment')}</span></th></tr>
+                  {rows.map(row => {
+                    const name = patientName(row.patient, 'Patient not known')
+                    const isMissed = ['Cancelled', 'No Show'].includes(row.status)
+                    return (
+                      <tr key={row.id} className={cn(isMissed && 'text-mute')}>
+                        <td className="tabular-nums">{fmtTime(row.appointment_time)}</td>
+                        <td>
+                          {can(me, 'view_patients') ? <Link to={`/patients/${row.patient_id}`} className={cn('link link-ink', isMissed && 'font-normal !text-mute')}>{name}</Link> : <span className="font-semibold">{name}</span>}
+                          <span className="block text-sm text-mute">{[ageSex(row.patient), row.patient?.opd_number].filter(Boolean).join(', ')}</span>
+                        </td>
+                        <td>{row.appointment_type?.name || 'Not recorded'}</td>
+                        <td>{row.doctor?.username ? `Dr. ${personName(row.doctor.username)}` : 'Doctor not known'}</td>
+                        <td className="card-side"><VisitStatus status={row.status} /></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              ))}
+            </table>
+          )}
+      </Sheet>
     </div>
   )
 }

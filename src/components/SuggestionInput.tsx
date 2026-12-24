@@ -1,101 +1,39 @@
-import { useState, useRef, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Combo } from './Combo'
 
 interface SuggestionItem {
   text: string
   count: number
 }
 
-export function SuggestionInput({
-  value,
-  onChange,
-  fetchSuggestions,
-  className,
-  placeholder,
-  disabled,
-}: {
+/** Free text, with what this clinic wrote most often offered as you type. */
+export function SuggestionInput({ value, onChange, fetchSuggestions, className, placeholder, disabled, label, autoFocus, onEnter }: {
   value: string
   onChange: (val: string) => void
   fetchSuggestions: (query: string) => Promise<SuggestionItem[]>
   className?: string
   placeholder?: string
   disabled?: boolean
+  label?: string
+  autoFocus?: boolean
+  onEnter?: () => void
 }) {
   const [isOpen, setIsOpen] = useState(false)
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([])
-  const [loading, setLoading] = useState(false)
-  const wrapperRef = useRef<HTMLDivElement>(null)
+  const load = useRef(fetchSuggestions)
+  useEffect(() => { load.current = fetchSuggestions })
 
-  // Debounced fetch
   useEffect(() => {
-    if (!value || value.length < 1) {
-      // Fetch top suggestions when focused with empty/short input
-      if (isOpen && !disabled) {
-        setLoading(true)
-        fetchSuggestions('').then(data => {
-          setSuggestions(data)
-          setLoading(false)
-        }).catch(() => setLoading(false))
-      }
-      return
-    }
-
-    if (disabled) return
-
-    const timer = setTimeout(() => {
-      setLoading(true)
-      fetchSuggestions(value).then(data => {
-        setSuggestions(data)
-        setLoading(false)
-      }).catch(() => setLoading(false))
-    }, 300)
-
-    return () => clearTimeout(timer)
+    if (!isOpen || disabled) return
+    let stale = false
+    // Suggestions are a help, not a need: if they fail, typing still works.
+    const timer = setTimeout(() => { load.current(value).then(data => { if (!stale) setSuggestions(data) }).catch(() => { if (!stale) setSuggestions([]) }) }, value ? 300 : 0)
+    return () => { stale = true; clearTimeout(timer) }
   }, [value, isOpen, disabled])
 
-  // Click outside handler
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
-
   return (
-    <div className="relative w-full" ref={wrapperRef}>
-      <input
-        type="text"
-        className={className}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => {
-          onChange(e.target.value)
-          setIsOpen(true)
-        }}
-        onFocus={() => setIsOpen(true)}
-        placeholder={placeholder}
-      />
-      {isOpen && !disabled && suggestions.length > 0 && (
-        <ul className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden max-h-48 overflow-y-auto">
-          {suggestions.map((s, i) => (
-            <li
-              key={i}
-              className="px-3 py-2 cursor-pointer hover:bg-blue-50 text-xs flex justify-between items-center transition-colors"
-              onClick={() => {
-                onChange(s.text)
-                setIsOpen(false)
-              }}
-            >
-              <span className="font-medium text-slate-900">{s.text}</span>
-              <span className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded-full font-medium">
-                {s.count}×
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <Combo value={value} onChange={onChange} disabled={disabled} label={label ?? placeholder ?? 'Suggestion'} placeholder={placeholder} inputClassName={className} autoFocus={autoFocus} onEnter={onEnter}
+      onOpen={() => setIsOpen(true)} onPick={option => onChange(option.label)}
+      options={suggestions.filter(item => item.text !== value).map(item => ({ key: item.text, label: item.text, end: `used ${item.count}×` }))} />
   )
 }

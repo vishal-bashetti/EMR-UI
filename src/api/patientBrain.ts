@@ -199,18 +199,18 @@ export interface PlanStructureData {
 // -------------------------------------------------------------------------
 export async function getPatientBrain(patientId: number, refresh: boolean = false): Promise<PatientBrainData> {
   const { data } = await api.get<PatientBrainData>(`/patients/${patientId}/brain`, {
-    params: { refresh },
+    params: { refresh }, quiet: true,
   })
   return data
 }
 
 export async function getPreparePatientBrief(patientId: number): Promise<PreparePatientBrief> {
-  const { data } = await api.get<PreparePatientBrief>(`/patients/${patientId}/prepare`)
+  const { data } = await api.get<PreparePatientBrief>(`/patients/${patientId}/prepare`, { quiet: true })
   return data
 }
 
 export async function getChangesSinceLastVisit(patientId: number): Promise<ChangesSinceLastVisit> {
-  const { data } = await api.get<ChangesSinceLastVisit>(`/patients/${patientId}/changes-since-last-visit`)
+  const { data } = await api.get<ChangesSinceLastVisit>(`/patients/${patientId}/changes-since-last-visit`, { quiet: true })
   return data
 }
 
@@ -219,13 +219,13 @@ export async function getPatientTrends(patientId: number): Promise<{
   lab_trends: MetricTrendItem[]
   vital_trends: MetricTrendItem[]
 }> {
-  const { data } = await api.get(`/patients/${patientId}/trends`)
+  const { data } = await api.get(`/patients/${patientId}/trends`, { quiet: true })
   return data
 }
 
 export async function getPatientOpenLoops(patientId: number, status?: string): Promise<OpenLoopItem[]> {
   const { data } = await api.get<OpenLoopItem[]>(`/patients/${patientId}/open-loops`, {
-    params: { status },
+    params: { status }, quiet: true,
   })
   return data
 }
@@ -250,7 +250,7 @@ export async function closeOpenLoop(patientId: number, loopId: number, note?: st
 
 export async function getMedicationIntelligence(patientId: number, drug?: string): Promise<MedicationIntelligence> {
   const { data } = await api.get<MedicationIntelligence>(`/patients/${patientId}/medication-intelligence`, {
-    params: { drug },
+    params: { drug }, quiet: true,
   })
   return data
 }
@@ -304,7 +304,7 @@ export async function getClinicAttentionQueue(page = 1, pageSize = 20): Promise<
   has_next: boolean
   appointment_date: string
 }> {
-  const { data } = await api.get('/dashboard/attention-queue', { params: { page, page_size: pageSize } })
+  const { data } = await api.get('/dashboard/attention-queue', { params: { page, page_size: pageSize }, quiet: true })
   return data
 }
 

@@ -58,3 +58,7 @@ export const getMedications = (patientId: number) =>
   api.get<MedicationRecord[]>(`/patients/${patientId}/medications`).then(response => response.data)
 export const getImmunizations = (patientId: number) =>
   api.get<ImmunizationRecord[]>(`/patients/${patientId}/immunizations`).then(response => response.data)
+export const addHistoryAllergy = (patientId: number, data: { allergen: string; reaction: string | null; severity: string; status: string }) =>
+  api.post<AllergyRecord>(`/patients/${patientId}/allergies`, { ...data, patient_id: patientId }).then(response => response.data)
+export const addHistoryProblem = (patientId: number, data: { title: string; icd_code: string | null; onset_date: string | null; status: string }) =>
+  api.post<ProblemRecord>(`/patients/${patientId}/medical_problems`, { ...data, patient_id: patientId }).then(response => response.data)

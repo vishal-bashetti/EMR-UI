@@ -1,7 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { getChangesSinceLastVisit, type ChangesSinceLastVisit } from '../api/patientBrain'
-import { Icons } from './Icons'
+import { getChangesSinceLastVisit, type ChangesSinceLastVisit, type MetricChangeItem } from '../api/patientBrain'
+import { rangeStatus, vitalLabel } from '../utils/clinical'
+import { fmtDate, plural } from '../utils/format'
+import { localDate } from '../utils/workflow'
 import { cn } from '../utils/cn'
+import { Icons } from './Icons'
+import { MedicineChange } from './MedicationIntelligenceModal'
+import { OpenItems } from './OpenLoopsModal'
+import { Loading, LoadError, Modal, Notice, RangeFlag } from './ui'
 
 interface ChangesSinceLastVisitModalProps {
   isOpen: boolean
@@ -9,133 +15,103 @@ interface ChangesSinceLastVisitModalProps {
   patientId: number
 }
 
+interface Reading { name: string; value: string; unit?: string; note?: string; range?: 'high' | 'low' | null; change?: MetricChangeItem }
+
+/** Up or down, never "better": a falling sugar can be good or dangerous. */
+function Trend({ change }: { change: MetricChangeItem }) {
+  const moved = change.direction !== 'stable'
+  const check = change.severity === 'worse'
+  if (!moved && !check) return null
+  const by = Math.abs(Number(change.delta)) || ''
+  const words = [moved && `${change.direction === 'increased' ? 'Up' : 'Down'} ${by}`.trim(), check && (moved ? 'check' : 'Check')].filter(Boolean).join(', ')
+  return <span className={cn('flag', !check && 'font-normal text-mute')}>{moved && <span className="[&>svg]:size-3.5">{change.direction === 'increased' ? Icons.up : Icons.down}</span>}{words}</span>
+}
+
+function Readings({ title, rows }: { title: string; rows: Reading[] }) {
+  const urgent = (row: Reading) => row.range || row.change?.severity === 'worse' ? 0 : 1
+  return (
+    <section>
+      <h3 className="mb-1 text-md">{title}</h3>
+      <ul className="divide-y divide-line">
+        {[...rows].sort((a, b) => urgent(a) - urgent(b)).map((row, index) => (
+          <li key={index} className="flex items-baseline justify-between gap-4 py-2 tabular-nums">
+            <div className="min-w-0">
+              <p className="font-semibold">{row.name}</p>
+              {row.note && <p className="text-sm text-mute">{row.note}</p>}
+            </div>
+            <div className="flex max-w-[60%] flex-wrap items-baseline justify-end gap-x-3 text-right">
+              <span>{row.change && `${row.change.previous} to `}<span className="font-semibold">{row.value}</span> {row.unit}</span>
+              {row.range ? <RangeFlag status={row.range} /> : row.change && <Trend change={row.change} />}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** New results with the value before them, abnormal first, then other readings that moved. */
+export function ResultChanges({ results, changes, since }: { results: ChangesSinceLastVisit['new_results']; changes: MetricChangeItem[]; since?: string | null }) {
+  const others = [...changes]
+  const fresh = results.map((result): Reading => {
+    const match = others.findIndex(change => change.test_or_vital === result.test_name?.trim() && change.current === String(result.result_value))
+    return {
+      name: result.test_name,
+      value: result.result_value ?? 'No value',
+      unit: result.unit,
+      note: [result.result_date ? fmtDate(result.result_date.replace(' ', 'T')) : 'Date not recorded', result.reference_range && `normal ${result.reference_range}`].filter(Boolean).join(', '),
+      range: rangeStatus(result.result_value, result.reference_range),
+      change: match < 0 ? undefined : others.splice(match, 1)[0],
+    }
+  })
+  return <>
+    {/* The server counts a visit that was started today as the last one. */}
+    {since === localDate() && <Notice tone="warn">The last visit on record is from today. Results and changes from before it are not listed as new.</Notice>}
+    {fresh.length ? <Readings title="New results" rows={fresh} /> : <section><h3 className="mb-1 text-md">New results</h3><p className="text-mute">{since ? `No lab results since ${fmtDate(since)}.` : 'No lab results on record.'}</p></section>}
+    {others.length > 0 && <Readings title="Latest reading against the one before" rows={others.map(change => ({ name: vitalLabel(change.test_or_vital), value: change.current, change }))} />}
+  </>
+}
+
 export function ChangesSinceLastVisitModal({ isOpen, onClose, patientId }: ChangesSinceLastVisitModalProps) {
-  const { data: changes, isLoading, isError } = useQuery<ChangesSinceLastVisit>({
+  const { data: changes, isLoading, isError, refetch } = useQuery<ChangesSinceLastVisit>({
     queryKey: ['changesSinceLastVisit', patientId],
     queryFn: () => getChangesSinceLastVisit(patientId),
     enabled: isOpen,
   })
-
-  if (!isOpen) return null
+  const ago = changes?.days_since_last_visit
+  const others = changes ? [
+    ...changes.new_documents.map(item => ({ key: `document-${item.id}`, name: item.title, what: 'New document', date: item.date })),
+    ...changes.completed_orders.map(item => ({ key: `closed-${item.id}`, name: item.description, what: item.note || 'Closed', date: item.completed_at })),
+  ] : []
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div
-        className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="text-amber-400 font-bold text-base">⚡</span>
-            <div>
-              <h2 className="text-sm font-bold text-white tracking-tight">Changes Since Last Visit</h2>
-              <p className="text-xs text-slate-400">
-                {changes?.last_visit_date ? `Last visit: ${changes.last_visit_date} (${changes.days_since_last_visit} days ago)` : 'All historical records'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            {Icons.x}
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-          {isLoading ? (
-            <p className="p-6 text-center text-slate-500">Calculating deltas…</p>
-          ) : isError || !changes ? (
-            <p className="p-6 text-center text-slate-500">Could not retrieve changes.</p>
-          ) : (
-            <>
-              {/* Important Metric Changes */}
-              <div className="space-y-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Metric Trends
-                </span>
-                {changes.important_metric_changes.length > 0 ? (
-                  <ul className="space-y-1.5">
-                    {changes.important_metric_changes.map((c, i) => (
-                      <li key={i} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                        <span className="font-bold text-slate-800">{c.test_or_vital}</span>
-                        <div className="flex items-center gap-2">
-                          <span className={cn(
-                            "font-mono px-2 py-0.5 rounded-md font-bold text-xs",
-                            c.severity === 'worse' ? "bg-rose-50 text-rose-700 border border-rose-200" :
-                            c.severity === 'better' ? "bg-emerald-50 text-emerald-700 border border-emerald-200" :
-                            "bg-slate-100 text-slate-700"
-                          )}>
-                            {c.previous} → {c.current}
-                          </span>
-                          {c.delta && <span className="text-slate-500 font-mono text-[11px]">({c.delta})</span>}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-slate-400 italic">No significant metric changes recorded.</p>
-                )}
-              </div>
-
-              {/* New Lab Results */}
-              <div className="space-y-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  New Completed Lab Reports ({changes.new_results.length})
-                </span>
-                {changes.new_results.length > 0 ? (
-                  <ul className="space-y-1.5">
-                    {changes.new_results.map(r => (
-                      <li key={r.id} className="p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200 flex items-center justify-between">
-                        <div>
-                          <span className="font-bold text-slate-900">{r.test_name}</span>
-                          <span className="text-slate-500 text-[11px] block">{r.result_date}</span>
-                        </div>
-                        <span className="font-mono font-bold text-emerald-800 text-sm">
-                          {r.result_value} {r.unit}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-slate-400 italic">No new lab results since last visit.</p>
-                )}
-              </div>
-
-              {/* Medication Changes */}
-              {changes.medication_changes.length > 0 && (
-                <div className="space-y-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                    Medication Adjustments ({changes.medication_changes.length})
-                  </span>
-                  <ul className="space-y-1.5">
-                    {changes.medication_changes.map(m => (
-                      <li key={m.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900">{m.drug_name}</span>
-                          <span className="text-[10px] font-bold uppercase text-slate-500">{m.action}</span>
-                        </div>
-                        {m.reason && <p className="text-slate-600 mt-1">Why: {m.reason} {m.reason_details && `(${m.reason_details})`}</p>}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </>
+    <Modal open={isOpen} onClose={onClose} title="What changed since the last visit"
+      sub={changes && (changes.last_visit_date ? `Last visit ${fmtDate(changes.last_visit_date)}${ago && ago > 0 ? `, ${plural(ago, 'day')} ago` : ''}` : 'No earlier visit, so this is everything on record')}>
+      {isLoading ? <Loading rows={5} label="Loading changes…" className="px-0" />
+        : isError || !changes ? <LoadError what="the changes" onRetry={() => void refetch()} className="mx-0" />
+        : <div className="space-y-5">
+          <ResultChanges results={changes.new_results} changes={changes.important_metric_changes} since={changes.last_visit_date} />
+          <section>
+            <h3 className="mb-1 text-md">Medicines</h3>
+            {changes.medication_changes.length
+              ? <ul className="divide-y divide-line">{changes.medication_changes.map(item => <MedicineChange key={item.id} name={item.drug_name} action={item.action} dose={[item.old_dose, item.new_dose].filter(Boolean).join(' to ')} reason={item.reason} details={item.reason_details} date={item.created_at} />)}</ul>
+              : <p className="text-mute">No medicine changes recorded since then.</p>}
+          </section>
+          <OpenItems title="Still open" show="open" loops={changes.pending_orders} />
+          {others.length > 0 && (
+            <section>
+              <h3 className="mb-1 text-md">Also since then</h3>
+              <ul className="divide-y divide-line">
+                {others.map(item => (
+                  <li key={item.key} className="flex items-baseline justify-between gap-4 py-2">
+                    <div className="min-w-0"><p className="font-semibold">{item.name}</p><p className="text-mute">{item.what}</p></div>
+                    <span className="flex-none text-sm text-mute tabular-nums">{fmtDate(item.date)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
-        </div>
-
-        <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-semibold text-xs hover:bg-slate-700 transition-colors cursor-pointer"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+        </div>}
+    </Modal>
   )
 }

@@ -166,7 +166,10 @@ export const useOrderCombo = () => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: orderCombo,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['labQueue'] }),
+    onSuccess: (_, vars) => {
+      qc.invalidateQueries({ queryKey: ['labQueue'] })
+      qc.invalidateQueries({ queryKey: ['labResults', vars.patient_id] })
+    },
   })
 }
 

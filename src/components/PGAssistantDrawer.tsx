@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef } from 'react'
-import { askPGAssistant, type PGResponse, type TraceableSource } from '../api/patientBrain'
-import { Icons } from './Icons'
-import { cn } from '../utils/cn'
+import { useState, useEffect, useEffectEvent, useRef } from 'react'
+import { askPGAssistant, type PGResponse } from '../api/patientBrain'
+import { fmtDate, fmtTime } from '../utils/format'
+import { Loading, LoadError, Modal } from './ui'
 
 interface PGAssistantDrawerProps {
   isOpen: boolean
@@ -12,257 +12,104 @@ interface PGAssistantDrawerProps {
   initialQuestion?: string
 }
 
-interface MessageItem {
-  id: string
-  role: 'user' | 'assistant'
-  text?: string
-  response?: PGResponse
-  timestamp: string
+interface Turn { id: number; question: string; askedAt: Date; answer?: PGResponse; failed?: boolean }
+
+const SUGGESTIONS = [
+  'What changed since last visit?',
+  'Why were medicines stopped or changed?',
+  'What clinical actions are pending?',
+  'Summarize recent lab trends',
+  'How has glycemic control been?',
+]
+
+/** The server writes facts as "• 12 Dec 2026: 5 mg -> 10 mg". */
+const plain = (fact: string) => fact.replace(/^•\s*/, '').replace(/\s*->\s*/g, ' to ')
+
+function Answer({ answer }: { answer: PGResponse }) {
+  return (
+    <div className="mt-2 space-y-3">
+      <div>
+        <h4 className="text-sm text-mute">From the record</h4>
+        <ul className="space-y-1 tabular-nums">{answer.facts.map((fact, index) => <li key={index}>{plain(fact)}</li>)}</ul>
+      </div>
+      {answer.pg_observations.length > 0 && (
+        <div>
+          <h4 className="text-sm text-mute">Assistant's comment, a draft to check</h4>
+          <p>{answer.pg_observations.join(' ')}</p>
+        </div>
+      )}
+      {answer.sources.length > 0 && (
+        <div className="text-sm text-mute">
+          <h4>Sources</h4>
+          <ul>{answer.sources.map((source, index) => <li key={index}>{source.label}{source.date && `, ${fmtDate(source.date, source.date)}`}</li>)}</ul>
+        </div>
+      )}
+    </div>
+  )
 }
 
-export function PGAssistantDrawer({
-  isOpen,
-  onClose,
-  patientId,
-  patientName,
-  opdNumber,
-  initialQuestion,
-}: PGAssistantDrawerProps) {
+/** The key starts an empty conversation for each patient, so answers never appear under another name. */
+export function PGAssistantDrawer(props: PGAssistantDrawerProps) {
+  return <Conversation key={props.patientId} {...props} />
+}
+
+function Conversation({ isOpen, onClose, patientId, patientName, opdNumber, initialQuestion }: PGAssistantDrawerProps) {
   const [question, setQuestion] = useState('')
-  const [messages, setMessages] = useState<MessageItem[]>([])
-  const [isLoading, setIsLoading] = useState(false)
-  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const [turns, setTurns] = useState<Turn[]>([])
+  const lastTurn = useRef<HTMLElement>(null)
+  const isLoading = turns.some(turn => !turn.answer && !turn.failed)
 
-  useEffect(() => {
-    if (isOpen && initialQuestion) {
-      handleAsk(initialQuestion)
-    }
-  }, [isOpen, initialQuestion])
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, isLoading])
-
-  const handleAsk = async (textToSend: string) => {
-    if (!textToSend.trim() || isLoading) return
-    const userQ = textToSend.trim()
-    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-
-    const userMsg: MessageItem = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: userQ,
-      timestamp: now,
-    }
-
-    setMessages(prev => [...prev, userMsg])
+  const ask = async (text: string) => {
+    const asked = text.trim()
+    if (!asked || isLoading) return
+    const id = Date.now()
+    const update = (result: Partial<Turn>) => setTurns(all => all.map(turn => turn.id === id ? { ...turn, ...result } : turn))
+    // Asking again replaces the attempt that failed.
+    setTurns(all => [...all.filter(turn => !(turn.failed && turn.question === asked)), { id, question: asked, askedAt: new Date() }])
     setQuestion('')
-    setIsLoading(true)
-
     try {
-      const resp = await askPGAssistant(patientId, userQ)
-      const assistantMsg: MessageItem = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        response: resp,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      }
-      setMessages(prev => [...prev, assistantMsg])
-    } catch (err: any) {
-      const errorMsg: MessageItem = {
-        id: `e-${Date.now()}`,
-        role: 'assistant',
-        text: 'Unable to reach clinical intelligence service. Please try again.',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      }
-      setMessages(prev => [...prev, errorMsg])
-    } finally {
-      setIsLoading(false)
+      update({ answer: await askPGAssistant(patientId, asked) })
+    } catch {
+      update({ failed: true })
     }
   }
 
-  if (!isOpen) return null
+  const askOnOpen = useEffectEvent((text: string) => { void ask(text) })
+  useEffect(() => {
+    if (!isOpen || !initialQuestion) return
+    const start = window.setTimeout(() => askOnOpen(initialQuestion))
+    return () => window.clearTimeout(start)
+  }, [isOpen, initialQuestion])
 
-  const quickPrompts = [
-    'What changed since last visit?',
-    'Why was amlodipine stopped?',
-    'What clinical actions are pending?',
-    'Summarize recent lab trends',
-    'How has glycemic control been?',
-  ]
+  useEffect(() => {
+    lastTurn.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [turns, isOpen])
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-slate-950/40 backdrop-blur-2xs flex justify-end animate-in fade-in duration-150">
-      <div
-        className="w-full max-w-lg bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col animate-in slide-in-from-right duration-200"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="p-4 bg-gradient-to-r from-[#061712] via-[#0d2820] to-[#071913] text-white flex items-center justify-between border-b border-emerald-950/60 shadow-xs">
-          <div className="flex items-center gap-3">
-            <div className="size-9 rounded-xl bg-gradient-to-br from-emerald-500/30 to-teal-500/10 text-emerald-400 border border-emerald-500/30 flex items-center justify-center font-bold text-base shadow-2xs">
-              ✦
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-white tracking-tight">PG Assistant</h2>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/30">
-                  Clinical Intelligence
-                </span>
-              </div>
-              <p className="text-xs text-emerald-400/90 mt-0.5">
-                {patientName} {opdNumber && `· ${opdNumber}`}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            {Icons.x}
-          </button>
-        </div>
-
-        {/* Quick Action Chips (Section 36) */}
-        <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 overflow-x-auto flex gap-1.5 scrollbar-none">
-          {quickPrompts.map((p, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => handleAsk(p)}
-              disabled={isLoading}
-              className="text-[11px] whitespace-nowrap font-medium px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-
-        {/* Messages Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs bg-slate-50/50">
-          {messages.length === 0 ? (
-            <div className="p-8 text-center text-slate-500 space-y-3">
-              <div className="size-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mx-auto text-xl shadow-2xs">
-                ✦
-              </div>
-              <div className="max-w-xs mx-auto">
-                <p className="font-bold text-slate-800 text-sm">Clinical Assistant Ready</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Ask about changes, medication rationales, lab evolutions, or pending loops. Answers are grounded directly in structured records.
-                </p>
-              </div>
-            </div>
-          ) : (
-            messages.map(msg => (
-              <div key={msg.id} className={cn("flex flex-col space-y-1.5", msg.role === 'user' ? "items-end" : "items-start")}>
-                {msg.role === 'user' ? (
-                  <div className="bg-gradient-to-r from-emerald-700 to-teal-800 text-white rounded-2xl rounded-tr-xs px-3.5 py-2 max-w-[85%] shadow-xs font-medium">
-                    {msg.text}
-                  </div>
-                ) : (
-                  <div className="bg-white rounded-2xl rounded-tl-xs border border-slate-200 p-4 max-w-[95%] shadow-sm space-y-3">
-                    {msg.response ? (
-                      <>
-                        {/* 1. FACT Section (Section 20) */}
-                        <div>
-                          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                            <span className="size-2 rounded-full bg-blue-500 inline-block"></span>
-                            <span>Verified Fact{msg.response.facts.length > 1 ? 's' : ''}</span>
-                          </div>
-                          <ul className="space-y-1 bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-slate-800 font-mono text-[11px]">
-                            {msg.response.facts.map((f, i) => (
-                              <li key={i} className="leading-relaxed">{f}</li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        {/* 2. PG Observation Section (Section 20) */}
-                        {msg.response.pg_observations.length > 0 && (
-                          <div>
-                            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-1">
-                              <span className="size-2 rounded-full bg-emerald-500 inline-block"></span>
-                              <span>PG Observation</span>
-                            </div>
-                            <div className="text-slate-800 font-sans text-xs bg-emerald-50/50 rounded-xl p-2.5 border border-emerald-100/80 leading-relaxed">
-                              {msg.response.pg_observations.join(' ')}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* 3. Source-Linked Traceability (Section 19) */}
-                        {msg.response.sources.length > 0 && (
-                          <div className="pt-1 border-t border-slate-100">
-                            <span className="text-[10px] font-semibold text-slate-400 block mb-1">
-                              Source Records:
-                            </span>
-                            <div className="flex flex-wrap gap-1">
-                              {msg.response.sources.map((s, idx) => (
-                                <span
-                                  key={idx}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-[10px] border border-slate-200 transition-colors"
-                                >
-                                  <span>📄</span>
-                                  <span>{s.label}</span>
-                                  {s.date && <span className="text-slate-400">({s.date})</span>}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Telemetry and Audit Stats (Section 14 & 34) */}
-                        <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-100">
-                          <span>Intent: {msg.response.intent}</span>
-                          <span>
-                            {msg.response.tokens_used} tokens · {msg.response.latency_ms}ms · ${msg.response.estimated_cost.toFixed(4)}
-                          </span>
-                        </div>
-                      </>
-                    ) : (
-                      <p className="text-slate-700">{msg.text}</p>
-                    )}
-                  </div>
-                )}
-                <span className="text-[10px] text-slate-400 px-1">{msg.timestamp}</span>
-              </div>
-            ))
-          )}
-
-          {isLoading && (
-            <div className="bg-white rounded-2xl rounded-tl-xs border border-slate-200 p-3 max-w-[70%] shadow-2xs flex items-center gap-2 text-slate-500">
-              <span className="animate-spin text-emerald-600">✦</span>
-              <span>Querying clinical records…</span>
-            </div>
-          )}
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Input Bar */}
-        <form
-          onSubmit={e => {
-            e.preventDefault()
-            handleAsk(question)
-          }}
-          className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
-        >
-          <input
-            type="text"
-            value={question}
-            onChange={e => setQuestion(e.target.value)}
-            placeholder="Ask about this patient (e.g. Why was amlodipine stopped?)..."
-            disabled={isLoading}
-            className="flex-1 text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-hidden focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 bg-slate-50/50"
-          />
-          <button
-            type="submit"
-            disabled={!question.trim() || isLoading}
-            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-bold text-xs shadow-xs disabled:opacity-40 transition-all cursor-pointer"
-          >
-            Ask
-          </button>
+    <Modal open={isOpen} onClose={onClose} placement="side" title="Ask about this patient" sub={[patientName, opdNumber].filter(Boolean).join(', ')} keepOpen={!!question.trim()}
+      footer={
+        <form className="flex w-full gap-2" onSubmit={event => { event.preventDefault(); void ask(question) }}>
+          <input type="text" className="input" data-autofocus aria-label="Your question" placeholder="Type a question" value={question} onChange={event => setQuestion(event.target.value)} />
+          <button type="submit" className="btn btn-primary" disabled={!question.trim() || isLoading}>Ask</button>
         </form>
+      }>
+      <div role="log" aria-live="polite">
+        {!turns.length && <p className="text-mute">Answers are looked up in this patient's record: results, medicines, changes and things still open. Check them before you act on them.</p>}
+        {turns.map((turn, index) => (
+          <section key={turn.id} ref={index === turns.length - 1 ? lastTurn : undefined} className="border-t border-line py-4 first:border-t-0 first:pt-0">
+            <div className="flex items-baseline justify-between gap-4">
+              <h3 className="text-md">{turn.question}</h3>
+              <span className="flex-none text-sm text-mute tabular-nums">{fmtTime(turn.askedAt)}</span>
+            </div>
+            {turn.answer ? <Answer answer={turn.answer} />
+              : turn.failed ? <LoadError what="an answer" onRetry={() => void ask(turn.question)} className="mx-0 mt-2 mb-0" />
+              : <Loading rows={2} label="Looking in the record…" className="px-0 pb-0" />}
+          </section>
+        ))}
       </div>
-    </div>
+      <div role="group" aria-label="Suggested questions" className="mt-4 flex flex-wrap gap-2">
+        {SUGGESTIONS.map(text => <button key={text} type="button" className="pick" disabled={isLoading} onClick={() => void ask(text)}>{text}</button>)}
+      </div>
+    </Modal>
   )
 }

@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { structurePlanText, commitPlanActions, type PlanActionCandidate } from '../api/patientBrain'
-import { Icons } from './Icons'
 import { useQueryClient } from '@tanstack/react-query'
+import { fmtDate, plural } from '../utils/format'
+import { Icons } from './Icons'
+import { Field, Modal, Notice } from './ui'
 
 interface SmartPlanExtractionModalProps {
   isOpen: boolean
@@ -11,140 +13,95 @@ interface SmartPlanExtractionModalProps {
   onPlanApplied?: (actions: PlanActionCandidate[]) => void
 }
 
-export function SmartPlanExtractionModal({
-  isOpen,
-  onClose,
-  patientId,
-  visitId,
-  onPlanApplied,
-}: SmartPlanExtractionModalProps) {
+const KINDS: Record<string, string> = {
+  continue_medication: 'Medicine, continue', change_medication: 'Medicine, change', stop_medication: 'Medicine, stop',
+  investigation: 'Test', referral: 'Referral', follow_up: 'Follow-up',
+}
+const inDays = (days: number) => { const date = new Date(); date.setDate(date.getDate() + days); return date }
+
+/** The key drops the text and the items found in it when another patient's chart opens. */
+export function SmartPlanExtractionModal(props: SmartPlanExtractionModalProps) {
+  return <PlanOrders key={props.patientId} {...props} />
+}
+
+function PlanOrders({ isOpen, onClose, patientId, visitId, onPlanApplied }: SmartPlanExtractionModalProps) {
   const queryClient = useQueryClient()
   const [inputText, setInputText] = useState('')
   const [isParsing, setIsParsing] = useState(false)
-  const [parsedActions, setParsedActions] = useState<PlanActionCandidate[]>([])
+  /** Null until the text has been read. */
+  const [parsedActions, setParsedActions] = useState<PlanActionCandidate[] | null>(null)
   const [isCommitting, setIsCommitting] = useState(false)
-
-  if (!isOpen) return null
+  const [failed, setFailed] = useState<'read' | 'save' | null>(null)
+  const count = parsedActions?.length ?? 0
 
   const handleParse = async () => {
     if (!inputText.trim()) return
     setIsParsing(true)
+    setFailed(null)
     try {
       const resp = await structurePlanText(patientId, inputText)
       setParsedActions(resp.actions)
     } catch {
-      // Fallback
-      setParsedActions([])
+      setParsedActions(null)
+      setFailed('read')
     } finally {
       setIsParsing(false)
     }
   }
 
   const handleCommit = async () => {
-    if (parsedActions.length === 0) return
+    if (!parsedActions?.length) return
     setIsCommitting(true)
+    setFailed(null)
     try {
       await commitPlanActions(patientId, parsedActions, visitId)
       queryClient.invalidateQueries({ queryKey: ['openLoops', patientId] })
       queryClient.invalidateQueries({ queryKey: ['patientBrain', patientId] })
       if (onPlanApplied) onPlanApplied(parsedActions)
+      // Otherwise the same items could be saved a second time.
+      setInputText('')
+      setParsedActions(null)
       onClose()
     } catch {
-      // Handle error
+      setFailed('save')
     } finally {
       setIsCommitting(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div
-        className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="text-emerald-400 font-bold text-base">✦</span>
-            <div>
-              <h2 className="text-sm font-bold text-white tracking-tight">AI-Assisted Plan Structuring</h2>
-              <p className="text-xs text-slate-400">Convert clinical notes into structured decisions &amp; loops</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            {Icons.x}
-          </button>
-        </div>
+    <Modal open={isOpen} onClose={onClose} title="Orders from your plan" sub="Write the plan the way you would say it. You check what was found before anything is saved." keepOpen={!!inputText.trim()}
+      footer={<>
+        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        {count
+          ? <button type="button" className="btn btn-primary" onClick={handleCommit} disabled={isCommitting}>{isCommitting ? 'Saving…' : `Save ${plural(count, 'item')}`}</button>
+          : <button type="button" className="btn btn-primary" onClick={handleParse} disabled={!inputText.trim() || isParsing}>{isParsing ? 'Reading…' : 'Find orders'}</button>}
+      </>}>
+      <Field label="Your plan">
+        <textarea className="input" rows={3} data-autofocus readOnly={isParsing || isCommitting} placeholder="Continue medicines, repeat HbA1c after 3 months and review" value={inputText}
+          onChange={event => { setInputText(event.target.value); setParsedActions(null); setFailed(null) }} />
+      </Field>
 
-        <div className="p-4 space-y-4 text-xs overflow-y-auto flex-1">
-          {/* Input text */}
-          <div className="space-y-1.5">
-            <label className="font-semibold text-slate-800">
-              Type or paste your informal plan:
-            </label>
-            <textarea
-              rows={3}
-              value={inputText}
-              onChange={e => setInputText(e.target.value)}
-              placeholder="e.g. continue meds repeat hba1c after 3 months and review..."
-              className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-emerald-600 font-mono text-xs"
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleParse}
-                disabled={!inputText.trim() || isParsing}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-600 disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                {isParsing ? 'Analyzing…' : 'Structure Plan'}
-              </button>
-            </div>
-          </div>
-
-          {/* Structured confirmation preview (Section 25) */}
-          {parsedActions.length > 0 && (
-            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900 block">
-                I Understood (Confirm before saving):
-              </span>
-              <ul className="space-y-1.5">
-                {parsedActions.map((a, i) => (
-                  <li key={i} className="flex items-center gap-2 bg-white p-2.5 rounded-lg border border-emerald-100 font-medium text-slate-800">
-                    <span className="text-emerald-600 font-bold">✓</span>
-                    <span className="flex-1">{a.description}</span>
-                    {a.due_in && (
-                      <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded">
-                        {a.due_in}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-
-        <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 font-semibold text-xs cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleCommit}
-            disabled={parsedActions.length === 0 || isCommitting}
-            className="px-4 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs hover:bg-slate-800 disabled:opacity-40 shadow-xs transition-colors cursor-pointer"
-          >
-            {isCommitting ? 'Saving…' : 'Confirm & Commit Plan'}
-          </button>
-        </div>
-      </div>
-    </div>
+      {failed === 'read' && <Notice tone="alert" role="alert" className="mt-4">Could not read the plan. Nothing was saved. Try again.</Notice>}
+      {parsedActions && !count && <Notice tone="warn" role="status" className="mt-4">No orders found in this text, and nothing was saved. Say what should happen and when, for example "repeat HbA1c after 3 months".</Notice>}
+      {parsedActions && count > 0 && (
+        <section className="mt-5">
+          <h3 className="text-md">AI draft, check each line before you save</h3>
+          <ul className="my-1 divide-y divide-line">
+            {parsedActions.map((action, index) => (
+              <li key={index} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <p className="font-semibold">{action.description}</p>
+                  <p className="text-mute">{[KINDS[action.type] ?? action.type.replace(/_/g, ' '), action.due_in, action.expected_days && `due ${fmtDate(inDays(action.expected_days))}`].filter(Boolean).join(', ')}</p>
+                </div>
+                <button type="button" className="x-btn flex-none" aria-label={`Leave out: ${action.description}`} disabled={isCommitting} onClick={() => setParsedActions(count > 1 ? parsedActions.filter((_, at) => at !== index) : null)}>{Icons.x}</button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-mute">Saving records these in the chart{onPlanApplied && ' and adds them to the advice'}. Tests, referrals and follow-ups also go on the list of things still open. It does not send a lab order or change the prescription.</p>
+          {failed === 'save' && <Notice tone="alert" role="alert" className="mt-4">Could not save the plan. Some items may have been saved. Check the things still open before you try again.</Notice>}
+        </section>
+      )}
+    </Modal>
   )
 }

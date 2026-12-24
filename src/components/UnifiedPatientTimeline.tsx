@@ -1,378 +1,155 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Icons } from './Icons'
-import { cn } from '../utils/cn'
+import { useVitalConfigs } from '../hooks/useVisits'
+import { readVitals, rangeStatus } from '../utils/clinical'
+import { isSigned, localDate } from '../utils/workflow'
+import { fmtDate, fmtDateTime, fmtShortDate, plural, utc } from '../utils/format'
 import { LabTestGraph } from './LabTestGraph'
-import type { VisitResponse, LabResult, Invoice, VisitAmendment } from '../types'
+import { Dose, Empty, Notice, RangeFlag, Tabs, VisitStatus } from './ui'
+import { Icons } from './Icons'
+import type { LabResult, VisitResponse } from '../types'
 
-type TimelineFilter = 'all' | 'consultations' | 'labs' | 'prescriptions' | 'documents'
+type TimelineFilter = 'all' | 'visits' | 'labs' | 'medicines'
+type Event = { id: string; kind: 'visit'; date: Date; visit: VisitResponse } | { id: string; kind: 'labs'; date: Date; labs: LabResult[] }
 
-interface UnifiedTimelineEvent {
-  id: string
-  type: 'consultation' | 'lab' | 'prescription' | 'document'
-  date: Date
-  title: string
-  subtitle?: string
-  status?: string
-  statusColor?: string
-  details?: React.ReactNode
-  sourceObj?: any
-}
+const medicinesOf = (visit: VisitResponse) => visit.prescriptions?.flatMap(item => item.items || []) ?? []
 
-interface UnifiedPatientTimelineProps {
+interface TimelineProps {
   patientId: number
   visits?: VisitResponse[]
   labs?: LabResult[]
-  invoices?: Invoice[]
   canAmend?: boolean
   onPrint?: (visit: VisitResponse, type: 'report' | 'prescription') => void
   onEditLab?: (lab: LabResult) => void
+  onCorrect?: (visit: VisitResponse) => void
+  onSendOrder?: (visit: VisitResponse) => void
 }
 
-export function UnifiedPatientTimeline({
-  patientId,
-  visits = [],
-  labs = [],
-  invoices = [],
-  canAmend = false,
-  onPrint,
-  onEditLab,
-}: UnifiedPatientTimelineProps) {
+function Medicines({ visit }: { visit: VisitResponse }) {
+  return (
+    <ul className="divide-y divide-line">
+      {medicinesOf(visit).map((item, index) => (
+        <li key={index} className="flex items-center justify-between gap-3 py-2 first:pt-0">
+          <span className="min-w-0"><span className="font-medium">{item.name}</span><span className="block text-sm text-mute">{[item.when || 'As directed', item.duration_days && plural(item.duration_days, 'day'), item.details].filter(Boolean).join(', ')}</span></span>
+          <Dose morning={item.morning} afternoon={item.afternoon} evening={item.evening} night={item.night} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+const Line = ({ mark, children }: { mark: string; children: ReactNode }) => <><dt className="font-semibold">{mark}</dt><dd className="min-w-0 whitespace-pre-line">{children}</dd></>
+
+function VisitDetail({ patientId, visit, canAmend, onPrint, onCorrect, onSendOrder }: Omit<TimelineProps, 'visits' | 'labs' | 'onEditLab'> & { visit: VisitResponse }) {
+  const { data: configs } = useVitalConfigs()
+  const { encounter } = visit
+  const vitals = readVitals(configs, visit.vitals).filter(item => item.value)
+  const signed = isSigned(visit)
+  const followup = encounter.followup_date ? fmtDate(encounter.followup_date) : encounter.followup_days ? `In ${plural(encounter.followup_days, 'day')}` : encounter.followup_months ? `In ${plural(encounter.followup_months, 'month')}` : null
+  const order = visit.lab_order_intent
+  return <>
+    <dl className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-2 gap-y-2.5">
+      {visit.complaints.length > 0 && <Line mark="C/O">{visit.complaints.map(item => [item.complaint, item.duration && `(${item.duration})`].filter(Boolean).join(' ')).join(', ')}</Line>}
+      {(encounter.notes || encounter.quick_notes) && <Line mark="H/O">{[encounter.notes, encounter.quick_notes].filter(Boolean).join('\n')}</Line>}
+      {vitals.length > 0 && <Line mark="O/E"><span className="flex flex-wrap gap-x-4">{vitals.map(item => <span key={item.id}><span className="text-mute">{item.label}</span> <b className="font-semibold tabular-nums">{item.value}</b> {item.unit}</span>)}</span></Line>}
+      {visit.diagnoses.length > 0 && <Line mark="Dx">{visit.diagnoses.map(item => item.diagnosis).join(', ')}</Line>}
+      {(visit.treatments.length > 0 || encounter.advice) && <Line mark="Tx">{[visit.treatments.map(item => item.treatment).join(', '), encounter.advice].filter(Boolean).join('\n')}</Line>}
+      {medicinesOf(visit).length > 0 && <Line mark="Rx"><Medicines visit={visit} /></Line>}
+      {followup && <Line mark="F/U">{followup}</Line>}
+    </dl>
+    {order && order.status !== 'ACCEPTED' && (
+      <Notice tone="warn" className="mt-3.5" title="The lab order of this visit is not sent yet">{[...order.test_codes, ...order.package_codes].join(', ')}{canAmend && onSendOrder && <> <button type="button" className="link" onClick={() => onSendOrder(visit)}>Send again</button></>}</Notice>
+    )}
+    {visit.amendments?.map(item => <div key={item.id} className="mt-3.5 rounded-md bg-well px-3.5 py-2.5"><p className="font-semibold">Correction, {fmtDateTime(utc(item.created_at))}</p><p className="text-mute">{item.reason}</p><p className="mt-1 whitespace-pre-line">{item.note}</p></div>)}
+    <div className="mt-3.5 -ml-2 flex flex-wrap gap-1">
+      {canAmend && !signed && encounter.status !== 'Cancelled' && <Link to={`/visits/new?patient_id=${patientId}&edit=true&encounter_id=${encounter.id}${encounter.appointment_id ? `&appointment_id=${encounter.appointment_id}` : ''}&doctor_id=${encounter.doctor_id}`} className="btn btn-sm ml-2">Continue the note</Link>}
+      {onPrint && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onPrint(visit, 'report')}>{Icons.print}Print report</button>}
+      {onPrint && medicinesOf(visit).length > 0 && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onPrint(visit, 'prescription')}>{Icons.print}Print prescription</button>}
+      {canAmend && encounter.status === 'Completed' && onCorrect && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onCorrect(visit)}>Add a correction</button>}
+    </div>
+  </>
+}
+
+/** Everything that happened, newest first. Tests ordered on one day are one entry. */
+export function UnifiedPatientTimeline({ patientId, visits = [], labs = [], canAmend = false, onPrint, onEditLab, onCorrect, onSendOrder }: TimelineProps) {
   const [filter, setFilter] = useState<TimelineFilter>('all')
-  const [expandedEvents, setExpandedEvents] = useState<Record<string, boolean>>({})
+  const [toggled, setToggled] = useState<Record<string, boolean>>({})
 
-  const toggleExpand = (id: string) => {
-    setExpandedEvents(prev => ({ ...prev, [id]: !prev[id] }))
-  }
+  const events = useMemo(() => {
+    const days = new Map<string, LabResult[]>()
+    labs.forEach(lab => { const day = localDate(new Date(utc(lab.ordered_date))); days.set(day, [...(days.get(day) ?? []), lab]) })
+    return [
+      ...visits.map(visit => ({ id: `visit-${visit.encounter.id}`, kind: 'visit', date: new Date(utc(visit.encounter.encounter_date)), visit }) as Event),
+      ...[...days].map(([day, tests]) => ({ id: `labs-${day}`, kind: 'labs', date: new Date(utc(tests[0].ordered_date)), labs: tests }) as Event),
+    ].sort((a, b) => +b.date - +a.date)
+  }, [visits, labs])
 
-  // Construct chronological unified event stream (Section 12)
-  const allEvents = useMemo(() => {
-    const list: UnifiedTimelineEvent[] = []
-
-    // 1. Consultation encounters
-    visits.forEach((v) => {
-      const vDate = new Date(v.encounter.encounter_date)
-      const rxItems = v.prescriptions?.flatMap(p => p.items || []) || []
-
-      list.push({
-        id: `consult-${v.encounter.id}`,
-        type: 'consultation',
-        date: vDate,
-        title: `Consultation #${v.encounter.visit_number || v.encounter.id}`,
-        subtitle: v.encounter.reason ? `Reason: ${v.encounter.reason}` : (v.diagnoses.length > 0 ? `Diagnosis: ${v.diagnoses.map(d => d.diagnosis).join(', ')}` : 'Routine clinical consultation'),
-        status: v.encounter.signed_at ? 'Signed' : v.encounter.status === 'Completed' ? 'Completed' : 'Draft / Open',
-        statusColor: v.encounter.signed_at || v.encounter.status === 'Completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200',
-        sourceObj: v,
-        details: (
-          <div className="space-y-3 pt-2 text-xs">
-            {/* Vitals & Complaints */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {v.vitals.length > 0 && (
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                  <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px] block mb-1">Vitals Recorded</span>
-                  <div className="flex flex-wrap gap-2 text-slate-700">
-                    {v.vitals.map(vt => (
-                      <span key={vt.id} className="bg-white px-2 py-0.5 rounded border border-slate-200 font-medium">
-                        {vt.value}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {v.complaints.length > 0 && (
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                  <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px] block mb-1">Chief Complaints</span>
-                  <ul className="list-disc list-inside text-slate-700 space-y-0.5">
-                    {v.complaints.map(c => (
-                      <li key={c.id}>
-                        <span className="font-semibold">{c.complaint}</span>
-                        {c.duration && <span className="text-slate-500"> ({c.duration})</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-
-            {/* Prescriptions issued during this visit */}
-            {rxItems.length > 0 && (
-              <div className="p-2.5 rounded-lg bg-emerald-50/50 border border-emerald-100">
-                <span className="font-bold text-emerald-800 uppercase tracking-wider text-[10px] block mb-1">Medications Prescribed</span>
-                <div className="space-y-1">
-                  {rxItems.map((med, i) => (
-                    <div key={i} className="flex items-center justify-between text-slate-700">
-                      <span className="font-semibold">{med.name}</span>
-                      <span className="font-mono text-emerald-800 font-medium">
-                        {[med.morning, med.afternoon, med.evening, med.night].join('-')} {med.when}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Doctor notes & advice */}
-            {(v.encounter.notes || v.encounter.advice) && (
-              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 space-y-1">
-                {v.encounter.notes && (
-                  <p className="text-slate-600"><span className="font-bold text-slate-700">Notes:</span> {v.encounter.notes}</p>
-                )}
-                {v.encounter.advice && (
-                  <p className="text-slate-600"><span className="font-bold text-slate-700">Advice:</span> {v.encounter.advice}</p>
-                )}
-              </div>
-            )}
-
-            {/* Quick Actions */}
-            <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
-              {onPrint && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onPrint(v, 'report')}
-                    className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    Print Summary
-                  </button>
-                  <span className="text-slate-300">·</span>
-                  <button
-                    type="button"
-                    onClick={() => onPrint(v, 'prescription')}
-                    className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    Print Prescription
-                  </button>
-                </>
-              )}
-              {!['Completed', 'Cancelled'].includes(v.encounter.status) && (
-                <Link
-                  to={`/visits/new?patient_id=${patientId}&edit=true&encounter_id=${v.encounter.id}`}
-                  className="ml-auto font-bold text-xs text-emerald-700 hover:underline"
-                >
-                  Resume Draft →
-                </Link>
-              )}
-            </div>
-          </div>
-        )
-      })
-
-      // Also create dedicated prescription event if items exist
-      if (rxItems.length > 0) {
-        list.push({
-          id: `rx-${v.encounter.id}`,
-          type: 'prescription',
-          date: vDate,
-          title: `Prescription (${rxItems.length} medications)`,
-          subtitle: rxItems.map(m => m.name).join(', '),
-          status: 'Issued',
-          statusColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-          details: (
-            <div className="pt-2 text-xs space-y-1.5">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="text-slate-400 font-semibold border-b border-slate-100">
-                    <th className="pb-1">Drug</th>
-                    <th className="pb-1">Dosage Timing</th>
-                    <th className="pb-1">Timing</th>
-                    <th className="pb-1">Instructions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-50">
-                  {rxItems.map((med, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1 font-semibold text-slate-800">{med.name}</td>
-                      <td className="py-1 font-mono text-emerald-800">{[med.morning, med.afternoon, med.evening, med.night].join('-')}</td>
-                      <td className="py-1 text-slate-600">{med.when || 'After food'}</td>
-                      <td className="py-1 text-slate-400">{med.details || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
-        })
-      }
-    })
-
-    // 2. Laboratory results
-    labs.forEach((l) => {
-      const lDate = new Date(l.ordered_date)
-      const hasAbnormal = l.result_value && l.reference_range
-      list.push({
-        id: `lab-${l.id}`,
-        type: 'lab',
-        date: lDate,
-        title: `Lab Test: ${l.test_name}`,
-        subtitle: l.result_value ? `Result: ${l.result_value} ${l.unit || ''} (Ref: ${l.reference_range || '—'})` : 'Ordered — Pending analysis',
-        status: l.status,
-        statusColor: l.status === 'Completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200',
-        sourceObj: l,
-        details: (
-          <div className="pt-2 text-xs space-y-2">
-            <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Measured Value</span>
-                <span className="text-sm font-bold text-slate-900">{l.result_value || 'Pending'} {l.unit}</span>
-              </div>
-              <div className="text-right">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Reference Range</span>
-                <span className="text-xs font-semibold text-slate-600">{l.reference_range || '—'}</span>
-              </div>
-            </div>
-            {l.notes && <p className="text-slate-500 italic">"{l.notes}"</p>}
-            <div className="flex items-center gap-2">
-              <LabTestGraph patientId={patientId} testName={l.test_name} referenceRange={l.reference_range} unit={l.unit} />
-              {onEditLab && (
-                <button
-                  type="button"
-                  onClick={() => onEditLab(l)}
-                  className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                >
-                  Update Result
-                </button>
-              )}
-            </div>
-          </div>
-        )
-      })
-    })
-
-    // Sort descending by date
-    list.sort((a, b) => b.date.getTime() - a.date.getTime())
-    return list
-  }, [visits, labs, patientId, onPrint, onEditLab])
-
-  // Filter events by selected category
-  const filteredEvents = useMemo(() => {
-    if (filter === 'all') return allEvents
-    if (filter === 'consultations') return allEvents.filter(e => e.type === 'consultation')
-    if (filter === 'labs') return allEvents.filter(e => e.type === 'lab')
-    if (filter === 'prescriptions') return allEvents.filter(e => e.type === 'prescription')
-    return allEvents
-  }, [allEvents, filter])
+  const shown = events.filter(event => filter === 'all' || (filter === 'labs' ? event.kind === 'labs' : event.kind === 'visit' && (filter === 'visits' || medicinesOf(event.visit).length > 0)))
+  const openFirst = shown.find(event => event.kind === 'visit') ?? shown[0]
+  const years = [...new Set(shown.map(event => event.date.getFullYear()))]
 
   return (
-    <div className="space-y-4">
-      {/* ─── Timeline Filters (Section 12) ─── */}
-      <div className="flex items-center justify-between gap-3 flex-wrap pb-2 border-b border-slate-100">
-        <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
-          {[
-            { key: 'all', label: 'All History', count: allEvents.length },
-            { key: 'consultations', label: 'Consultations', count: allEvents.filter(e => e.type === 'consultation').length },
-            { key: 'labs', label: 'Laboratory', count: allEvents.filter(e => e.type === 'lab').length },
-            { key: 'prescriptions', label: 'Prescriptions', count: allEvents.filter(e => e.type === 'prescription').length },
-          ].map(f => (
-            <button
-              key={f.key}
-              type="button"
-              onClick={() => setFilter(f.key as TimelineFilter)}
-              className={cn(
-                'px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition-all cursor-pointer',
-                filter === f.key
-                  ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-semibold shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-              )}
-            >
-              {f.label} ({f.count})
-            </button>
-          ))}
-        </div>
-        <p className="text-xs text-slate-400">
-          Showing {filteredEvents.length} chronological events
-        </p>
-      </div>
-
-      {/* ─── Timeline Event Stream ─── */}
-      {filteredEvents.length === 0 ? (
-        <div className="card p-12 text-center bg-white border border-slate-200/80 rounded-xl">
-          <div className="size-12 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-100 text-emerald-800 flex items-center justify-center mx-auto mb-3 shadow-2xs">
-            {Icons.calendar}
-          </div>
-          <p className="text-sm font-semibold text-slate-800">No events found in this category</p>
-          <p className="text-xs text-slate-400 mt-1">Select "All History" or start a new clinical encounter.</p>
-        </div>
-      ) : (
-        <div className="relative pl-6 sm:pl-8 border-l-2 border-slate-200/80 ml-3 sm:ml-4 space-y-4">
-          {filteredEvents.map((evt, idx) => {
-            const isExpanded = !!expandedEvents[evt.id]
-            const typeIcon = evt.type === 'consultation' ? Icons.stethoscope :
-              evt.type === 'prescription' ? Icons.pill :
-              Icons.flask
-
-            const badgeBg = evt.type === 'consultation' ? 'bg-gradient-to-br from-emerald-500 to-teal-700 text-white' :
-              evt.type === 'prescription' ? 'bg-gradient-to-br from-teal-500 to-emerald-700 text-white' :
-              'bg-gradient-to-br from-blue-500 to-indigo-700 text-white'
-
-            return (
-              <div
-                key={evt.id}
-                className="relative card bg-white border border-slate-200/80 rounded-xl hover:border-slate-300 transition-all shadow-2xs overflow-hidden"
-              >
-                {/* Timeline node icon */}
-                <div className={cn(
-                  'absolute -left-[35px] sm:-left-[43px] top-4 size-7 sm:size-8 rounded-full flex items-center justify-center border-2 border-white shadow-xs shrink-0',
-                  badgeBg
-                )}>
-                  <span className="scale-75">{typeIcon}</span>
-                </div>
-
-                {/* Event Header */}
-                <div
-                  onClick={() => toggleExpand(evt.id)}
-                  className="p-3.5 sm:p-4 cursor-pointer hover:bg-slate-50/50 transition-colors flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight">
-                        {evt.title}
-                      </h4>
-                      {evt.status && (
-                        <span className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full border', evt.statusColor || 'bg-slate-100 text-slate-600')}>
-                          {evt.status}
-                        </span>
-                      )}
+    <div>
+      <Tabs label="Show" value={filter} onChange={setFilter} className="px-3" items={[
+        { key: 'all', label: 'Everything', count: events.length },
+        { key: 'visits', label: 'Visits', count: visits.length },
+        { key: 'labs', label: 'Lab tests', count: labs.length },
+        { key: 'medicines', label: 'Medicines', count: visits.filter(visit => medicinesOf(visit).length).length },
+      ]} />
+      {!shown.length && <Empty title={filter === 'all' ? 'Nothing recorded yet' : 'Nothing of this kind recorded'} sub="Visits and lab tests appear here as they happen." />}
+      {years.map(year => (
+        <section key={year} aria-label={String(year)}>
+          <h2 className="px-5 pt-4 pb-1 text-mute max-md:px-4">{year}</h2>
+          <ol>
+            {shown.filter(event => event.date.getFullYear() === year).map(event => {
+              const open = toggled[event.id] ?? event === openFirst
+              const visit = event.kind === 'visit' ? event.visit : null
+              const title = visit ? visit.encounter.reason || visit.diagnoses.map(item => item.diagnosis).join(', ') || 'Consultation' : (event as { labs: LabResult[] }).labs.map(lab => lab.test_name).join(', ')
+              const sub = visit ? (visit.encounter.reason ? visit.diagnoses.map(item => item.diagnosis).join(', ') : '') : plural((event as { labs: LabResult[] }).labs.length, 'lab test')
+              return (
+                <li key={event.id} className="border-t border-line">
+                  <button type="button" aria-expanded={open} aria-controls={`${event.id}-detail`} className="grid w-full grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-3 px-5 py-3 text-left hover:bg-well max-md:grid-cols-[52px_minmax(0,1fr)_auto] max-md:px-4" onClick={() => setToggled(now => ({ ...now, [event.id]: !open }))}>
+                    <span className="text-mute tabular-nums">{fmtShortDate(event.date)}</span>
+                    <span className="min-w-0"><span className="block font-semibold">{title}</span>{sub && <span className="block truncate text-sm text-mute">{sub}</span>}</span>
+                    <span className="flex items-center gap-3"><span className="max-sm:hidden">{visit ? <VisitStatus status={isSigned(visit) ? 'Signed' : visit.encounter.status === 'Cancelled' || visit.encounter.status === 'No Show' ? visit.encounter.status : visit.encounter.status === 'Waiting' ? 'Waiting for results' : 'Draft'} /> : <VisitStatus status={(event as { labs: LabResult[] }).labs.every(lab => lab.status === 'Completed') ? 'Done' : 'Waiting for results'} />}</span>
+                      <span className={open ? 'rotate-180 text-mute' : 'text-mute'}>{Icons.chevronDown}</span></span>
+                  </button>
+                  {open && (
+                    <div id={`${event.id}-detail`} className="pr-5 pb-4 pl-[96px] max-md:px-4">
+                      {visit ? (filter === 'medicines' ? <Medicines visit={visit} /> : <VisitDetail patientId={patientId} visit={visit} canAmend={canAmend} onPrint={onPrint} onCorrect={onCorrect} onSendOrder={onSendOrder} />)
+                        : <LabTable patientId={patientId} labs={(event as { labs: LabResult[] }).labs} onEdit={onEditLab} />}
                     </div>
-                    {evt.subtitle && (
-                      <p className="text-xs text-slate-500 mt-0.5 truncate">
-                        {evt.subtitle}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-xs text-slate-400 tabular-nums">
-                      {evt.date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={isExpanded ? 'Collapse' : 'Expand'}
-                      className="text-slate-400 hover:text-slate-600 p-1"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        className={cn('size-4 transition-transform duration-150', isExpanded && 'rotate-180')}
-                      >
-                        <polyline points="6 9 12 15 18 9"/>
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expanded Details Body */}
-                {isExpanded && (
-                  <div className="px-4 pb-4 pt-1 border-t border-slate-100 bg-white">
-                    {evt.details}
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
+                  )}
+                </li>
+              )
+            })}
+          </ol>
+        </section>
+      ))}
     </div>
+  )
+}
+
+export function LabTable({ patientId, labs, onEdit, showDate }: { patientId: number; labs: LabResult[]; onEdit?: (lab: LabResult) => void; showDate?: boolean }) {
+  const edge = showDate ? undefined : '!pl-0'
+  return (
+    <table className="data-table is-cards">
+      <thead><tr><th scope="col" className={edge}>Test</th><th scope="col" className="num">Result</th><th scope="col">Normal</th>{showDate && <th scope="col">Ordered</th>}<th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        {labs.map(lab => (
+          <tr key={lab.id} className={showDate ? undefined : 'max-md:!px-0'}>
+            <td className={edge}><span className="font-semibold">{lab.test_name}</span>{lab.notes && <span className="block text-sm text-mute">{lab.notes}</span>}</td>
+            <td className="num card-side">{lab.result_value ? <><RangeFlag status={rangeStatus(lab.result_value, lab.reference_range)} /> <b className="ml-1 font-semibold">{lab.result_value}</b> {lab.unit}</> : <span className="text-mute">{lab.status === 'Pending' ? 'Waiting' : lab.status}</span>}</td>
+            <td className="tabular-nums" data-label="Normal">{lab.reference_range || '—'}</td>
+            {showDate && <td className="whitespace-nowrap" data-label="Ordered">{fmtDate(utc(lab.ordered_date))}</td>}
+            <td className="whitespace-nowrap max-md:-ml-2">
+              <span className="flex items-center justify-end max-md:justify-start"><LabTestGraph patientId={patientId} testName={lab.test_name} referenceRange={lab.reference_range} unit={lab.unit} />
+              {onEdit && <button type="button" className="btn btn-quiet btn-sm" aria-label={`${lab.result_value ? 'Change' : 'Enter'} the result of ${lab.test_name}`} onClick={() => onEdit(lab)}>{lab.result_value ? 'Change' : 'Enter result'}</button>}</span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }

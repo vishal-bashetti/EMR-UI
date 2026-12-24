@@ -1,45 +1,111 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useTranslation } from 'react-i18next'
 import { toast } from 'react-toastify'
 import api from '../api/axios'
+import { useMe } from '../hooks/useUsers'
 import { Icons } from '../components/Icons'
+import { Dose, Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, Tabs } from '../components/ui'
+import { cn } from '../utils/cn'
+import { ageSex, fmtDateTime, fmtShortDate, fmtTime, patientName, personName, plural, utc } from '../utils/format'
+import { can, localDate } from '../utils/workflow'
+import type { Patient } from '../types'
 
 interface PharmacyItem {
   id: number
   molecule: string
   name: string
-  morning: string
-  afternoon: string
-  evening: string
-  night: string
-  when: string
-  details: string
+  morning: string | null
+  afternoon: string | null
+  evening: string | null
+  night: string | null
+  when: string | null
+  details: string | null
+  /** The API does not send this yet. The column appears as soon as it does. */
+  duration_days?: number | null
 }
 
 interface PharmacyOrder {
   id: number
   date_prescribed: string
-  notes: string
-  status: string
-  patient: {
-    id: number
-    first_name: string
-    last_name: string
-  }
-  doctor: {
-    id: number
-    username: string
-  }
+  notes: string | null
+  status: string | null
+  patient: Pick<Patient, 'id' | 'first_name' | 'last_name' | 'dob' | 'gender' | 'opd_number'>
+  doctor: { id: number; username: string }
   items: PharmacyItem[]
 }
 
-export default function PharmacyPage() {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const [filter, setFilter] = useState<'All' | 'Waiting' | 'Processing' | 'Fulfilled' | 'Picked Up' | 'Cancelled'>('All')
+type Stage = 'waiting' | 'processing' | 'fulfilled' | 'picked up' | 'cancelled'
 
-  const { data: orders, isLoading } = useQuery<PharmacyOrder[]>({
+const stages: Stage[] = ['waiting', 'processing', 'fulfilled', 'picked up', 'cancelled']
+const stageName: Record<Stage, string> = { waiting: 'Waiting', processing: 'Being prepared', fulfilled: 'Ready to collect', 'picked up': 'Collected', cancelled: 'Cancelled' }
+
+/** The one thing to do next, the status the API knows it by, and the words afterwards. */
+const nextStep: Partial<Record<Stage, { status: string; label: string; done: string }>> = {
+  waiting: { status: 'Processing', label: 'Start preparing', done: 'Started preparing' },
+  processing: { status: 'Fulfilled', label: 'Mark as ready', done: 'Marked as ready' },
+  fulfilled: { status: 'Picked Up', label: 'Mark as collected', done: 'Marked as collected' },
+}
+
+/** New prescriptions arrive as "Pending", which is the same thing as waiting. */
+const stageOf = (order: PharmacyOrder) => {
+  const status = (order.status || 'Pending').toLowerCase()
+  return (status === 'pending' ? 'waiting' : status) as Stage
+}
+const isToday = (order: PharmacyOrder) => localDate(new Date(utc(order.date_prescribed))) === localDate()
+const rank = (order: PharmacyOrder) => stages.indexOf(stageOf(order))
+
+function StageSign({ order }: { order: PharmacyOrder }) {
+  const stage = stageOf(order)
+  const icon = { waiting: Icons.ring, processing: Icons.dot, fulfilled: Icons.check, 'picked up': Icons.check, cancelled: Icons.minus }[stage]
+  return (
+    <span className={cn('status', stage === 'processing' && 'status-now', stage === 'fulfilled' && 'status-ok font-semibold', (stage === 'picked up' || stage === 'cancelled') && 'text-mute')}>
+      {icon}{stageName[stage] ?? order.status}
+    </span>
+  )
+}
+
+function Medicines({ items }: { items: PharmacyItem[] }) {
+  if (!items.length) return <p className="px-5 pb-5 text-mute">No medicines are written on this prescription.</p>
+  const hasDays = items.some(item => item.duration_days !== undefined)
+  return (
+    <table className="data-table is-cards">
+      <thead>
+        <tr><th>Medicine</th><th>Morning, afternoon, evening, night</th>{hasDays && <th className="num">Days</th>}<th>When</th></tr>
+      </thead>
+      <tbody>
+        {items.map(item => {
+          const isTimed = [item.morning, item.afternoon, item.evening, item.night].some(value => value?.trim())
+          return (
+            <tr key={item.id} className="max-md:gap-y-2.5">
+              <td className="md:py-4">
+                <span className="block text-xl font-semibold">{item.name}</span>
+                {item.details && <span className="mt-1 block text-lg whitespace-pre-line">{item.details}</span>}
+              </td>
+              <td className="md:py-4 [&_.dose]:grid-cols-[repeat(4,minmax(40px,auto))] [&_.dose]:text-xl [&_.dose]:leading-9">
+                {isTimed ? <Dose morning={item.morning} afternoon={item.afternoon} evening={item.evening} night={item.night} /> : <span className="text-md text-mute">No times written</span>}
+              </td>
+              {hasDays && <td data-label="Days" className="num text-xl font-semibold max-md:text-left md:py-4">{item.duration_days ?? <span className="text-md font-normal text-mute">Not written</span>}</td>}
+              <td className="text-lg md:py-4">{item.when || <span className="text-md text-mute">Not written</span>}</td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+export default function PharmacyPage() {
+  const queryClient = useQueryClient()
+  const { data: me } = useMe()
+  const canManage = can(me, 'manage_pharmacy')
+  const [filter, setFilter] = useState<'all' | Stage>('all')
+  const [search, setSearch] = useState('')
+  const [openId, setOpenId] = useState<number | null>(null)
+  // On a phone the queue and the prescription take turns.
+  const [isReading, setIsReading] = useState(false)
+  const [cancelling, setCancelling] = useState<PharmacyOrder | null>(null)
+
+  const queue = useQuery<PharmacyOrder[]>({
     queryKey: ['pharmacy', 'orders'],
     queryFn: async () => {
       const res = await api.get('/pharmacy/orders')
@@ -50,186 +116,123 @@ export default function PharmacyPage() {
   })
 
   const updateStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: number; status: string }) => {
+    mutationFn: async ({ id, status }: { id: number; status: string; done: string }) => {
       await api.put(`/pharmacy/orders/${id}/status`, { status })
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['pharmacy', 'orders'] })
-      toast.success('Order status updated')
+    onSuccess: async (_, { id, status, done }) => {
+      toast.success(done)
+      setCancelling(null)
+      await queryClient.invalidateQueries({ queryKey: ['pharmacy', 'orders'] })
+      // Nothing left to do on this one: go on with the queue.
+      if (status === 'Picked Up' || status === 'Cancelled') {
+        setOpenId(listed.find(order => order.id !== id)?.id ?? null)
+        setIsReading(false)
+      }
     },
     onError: () => {
-      toast.error('Failed to update order status')
+      toast.error('Could not update the prescription. Try again.')
     },
   })
 
-  const filteredOrders = orders?.filter((o) => {
-    if (filter === 'All') return true
-    const s = o.status.toLowerCase()
-    // Treat "Pending" as "Waiting" for backwards compatibility with previous payload
-    const normalizedStatus = s === 'pending' ? 'waiting' : s
-    return normalizedStatus === filter.toLowerCase()
-  }) || []
+  const orders = queue.data ?? []
+  const count = (stage: Stage) => orders.filter(order => stageOf(order) === stage).length
+  const wanted = search.trim().toLowerCase()
+  const visible = orders.filter(order => (filter === 'all' || stageOf(order) === filter)
+    && (!wanted || `${patientName(order.patient)} ${order.patient.opd_number ?? ''}`.toLowerCase().includes(wanted)))
+  // Today is worked through first come, first served. Older ones stay below, newest first.
+  const today = visible.filter(isToday).sort((a, b) => rank(a) - rank(b) || +new Date(a.date_prescribed) - +new Date(b.date_prescribed))
+  const earlier = visible.filter(order => !isToday(order)).sort((a, b) => +new Date(b.date_prescribed) - +new Date(a.date_prescribed))
+  const listed = [...today, ...earlier]
 
-  const getStatusColor = (status: string) => {
-    const s = status.toLowerCase()
-    if (s === 'waiting' || s === 'pending') return 'bg-gradient-to-r from-amber-50 to-amber-100/90 text-amber-800 border border-amber-200 shadow-2xs'
-    if (s === 'processing') return 'bg-gradient-to-r from-blue-50 to-blue-100/90 text-blue-800 border border-blue-200 shadow-2xs'
-    if (s === 'fulfilled') return 'bg-gradient-to-r from-emerald-50 to-teal-100/90 text-emerald-800 border border-emerald-200 shadow-2xs'
-    if (s === 'picked up') return 'bg-gradient-to-r from-purple-50 to-purple-100/90 text-purple-800 border border-purple-200 shadow-2xs'
-    if (s === 'cancelled') return 'bg-gradient-to-r from-rose-50 to-rose-100/90 text-rose-800 border border-rose-200 shadow-2xs'
-    return 'bg-slate-100 text-slate-700'
-  }
+  // Once one is open it stays open while the list refreshes, so nobody acts on another patient's by mistake.
+  const open = orders.find(order => order.id === openId)
+  if (openId === null && listed.length) setOpenId(listed[0].id)
+
+  const showFirstOf = (next: 'all' | Stage) => { setFilter(next); setOpenId(null); setIsReading(false) }
+  const step = open && nextStep[stageOf(open)]
+  const canCancel = !!open && ['waiting', 'processing'].includes(stageOf(open))
+
+  const group = (title: string, list: PharmacyOrder[]) => list.length > 0 && (
+    <section aria-label={title}>
+      <h2 className="px-5 pt-3 pb-1.5 text-sm font-medium text-mute">{title}</h2>
+      <ul className="divide-y divide-line">
+        {list.map(order => (
+          <li key={order.id}>
+            <button type="button" aria-current={order.id === open?.id ? 'true' : undefined} onClick={() => { setOpenId(order.id); setIsReading(true) }}
+              className={cn('grid w-full gap-0.5 px-5 py-3 text-left focus-visible:-outline-offset-2', order.id === open?.id ? 'md:bg-pen-tint' : 'hover:bg-well')}>
+              <span className="font-semibold">{patientName(order.patient)}</span>
+              <span className="flex flex-wrap items-center justify-between gap-x-3 text-sm text-mute">
+                <span className="tabular-nums">{plural(order.items.length, 'medicine')}, {isToday(order) ? fmtTime(utc(order.date_prescribed)) : fmtShortDate(utc(order.date_prescribed))}</span>
+                <StageSign order={order} />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-8 animate-in fade-in duration-500">
-      <div className="card p-6 bg-gradient-to-r from-white via-emerald-50/20 to-white border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-3">
-            <span className="p-2.5 badge-icon-emerald rounded-xl shadow-2xs">
-              {Icons.pill}
-            </span>
-            Pharmacy Queue
-          </h1>
-          <p className="text-slate-500 mt-2 text-sm max-w-xl leading-relaxed">
-            Manage prescriptions and dispense medications to patients.
-          </p>
-        </div>
+    <div className="page md:flex md:h-full md:flex-col">
+      <PageHead title="Pharmacy" sub={queue.data ? `${count('waiting')} waiting, ${count('processing')} being prepared, ${count('fulfilled')} ready to collect` : ' '} />
 
-        <div className="flex bg-slate-200/60 p-1 rounded-xl self-start">
-          {['All', 'Waiting', 'Processing', 'Fulfilled', 'Picked Up', 'Cancelled'].map((f) => (
-            <button
-              key={f}
-              onClick={() => setFilter(f as any)}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                filter === f
-                  ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Sheet label="Prescriptions" className="md:flex md:min-h-[440px] md:flex-1 md:flex-col">
+        <Tabs label="Show" className={cn('flex-none', isReading && 'max-md:hidden')} value={filter} onChange={showFirstOf} items={[
+          { key: 'all', label: 'All', count: queue.data ? orders.length : null },
+          // The API leaves cancelled prescriptions out, so an always-empty tab would only mislead.
+          ...stages.filter(stage => stage !== 'cancelled' || filter === stage || count(stage) > 0).map(stage => ({ key: stage, label: stageName[stage], count: queue.data ? count(stage) : null })),
+        ]} />
 
-      <div className="">
-        {isLoading ? (
-          <div className="card p-12 text-center text-slate-500">
-            <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-500 mb-4"></div>
-            <p>Loading pharmacy queue…</p>
-          </div>
-        ) : filteredOrders.length === 0 ? (
-          <div className="card p-16 text-center">
-            <div className="w-16 h-16 bg-slate-50 text-slate-400 rounded-lg flex items-center justify-center mx-auto mb-4">
-              {Icons.pill}
-            </div>
-            <h3 className="text-lg font-medium text-slate-900">No orders found</h3>
-            <p className="text-slate-500 mt-1">There are no prescriptions matching the current filter.</p>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            {filteredOrders.map((order) => {
-              const isWaiting = order.status.toLowerCase() === 'waiting' || order.status.toLowerCase() === 'pending'
-              const isProcessing = order.status.toLowerCase() === 'processing'
-              const isFulfilled = order.status.toLowerCase() === 'fulfilled'
-
-              return (
-                <div key={order.id} className="card overflow-hidden p-6 hover:shadow-md transition-shadow">
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h3 className="text-lg font-semibold text-slate-900">
-                        {order.patient.first_name} {order.patient.last_name}
-                      </h3>
-                      <div className="flex items-center gap-3 text-sm text-slate-500 mt-1">
-                        <span>Prescribed by Dr. {order.doctor.username}</span>
-                        <span>•</span>
-                        <span>{new Date(order.date_prescribed).toLocaleString('en-GB', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
-                      </div>
-                    </div>
-                    <span className={`px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wide ${getStatusColor(order.status)}`}>
-                      {order.status === 'Pending' ? 'Waiting' : order.status}
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-50 rounded-lg p-4 border border-border">
-                    <table className="w-full text-sm text-left">
-                      <thead>
-                        <tr className="text-slate-500 border-b border-slate-200">
-                          <th className="pb-2 font-medium">Drug</th>
-                          <th className="pb-2 font-medium text-center">Morning</th>
-                          <th className="pb-2 font-medium text-center">Afternoon</th>
-                          <th className="pb-2 font-medium text-center">Evening</th>
-                          <th className="pb-2 font-medium text-center">Night</th>
-                          <th className="pb-2 font-medium text-right">When</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {order.items.map((item) => (
-                          <tr key={item.id} className="text-slate-700">
-                            <td className="py-2 font-medium text-slate-900">{item.name}</td>
-                            <td className="py-2 text-center">{item.morning || '-'}</td>
-                            <td className="py-2 text-center">{item.afternoon || '-'}</td>
-                            <td className="py-2 text-center">{item.evening || '-'}</td>
-                            <td className="py-2 text-center">{item.night || '-'}</td>
-                            <td className="py-2 text-right text-slate-500">{item.when || '-'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {order.notes && (
-                      <div className="mt-4 pt-3 border-t border-slate-200/60 text-sm text-slate-600">
-                        <strong>Notes:</strong> {order.notes}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-6 flex justify-end gap-3">
-                    {(isWaiting || isProcessing) && (
-                      <button
-                        onClick={() => updateStatus.mutate({ id: order.id, status: 'Cancelled' })}
-                        disabled={updateStatus.isPending}
-                        className="btn btn-secondary hover:text-red-600 hover:border-red-200 hover:bg-red-50"
-                      >
-                        Cancel
-                      </button>
-                    )}
-
-                    {isWaiting && (
-                      <button
-                        onClick={() => updateStatus.mutate({ id: order.id, status: 'Processing' })}
-                        disabled={updateStatus.isPending}
-                        className="btn btn-primary px-5 py-2"
-                      >
-                        Start Processing
-                      </button>
-                    )}
-
-                    {isProcessing && (
-                      <button
-                        onClick={() => updateStatus.mutate({ id: order.id, status: 'Fulfilled' })}
-                        disabled={updateStatus.isPending}
-                        className="btn bg-emerald-600 text-white hover:bg-emerald-700 px-5 py-2"
-                      >
-                        Mark Fulfilled
-                      </button>
-                    )}
-
-                    {isFulfilled && (
-                      <button
-                        onClick={() => updateStatus.mutate({ id: order.id, status: 'Picked Up' })}
-                        disabled={updateStatus.isPending}
-                        className="btn bg-purple-600 text-white hover:bg-purple-700 px-5 py-2"
-                      >
-                        Mark Picked Up
-                      </button>
-                    )}
-                  </div>
+        {queue.isPending ? <Loading rows={6} label="Loading prescriptions…" />
+          : !queue.data ? <LoadError what="the prescriptions" onRetry={() => void queue.refetch()} className="mt-5" />
+          : <>
+            {queue.isError && <LoadError what="the latest prescriptions, so this list may be out of date" onRetry={() => void queue.refetch()} className="mt-3 mb-3 flex-none" />}
+            {orders.length === 0 ? <Empty title="No prescriptions" sub="A prescription appears here when the doctor signs the visit." /> : (
+              <div className="grid min-h-0 flex-1 divide-line md:grid-cols-[minmax(250px,330px)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:divide-x">
+                <div className={cn('min-w-0 md:overflow-y-auto', isReading && 'max-md:hidden')}>
+                  <SearchBox value={search} onChange={setSearch} label="Find by patient name or OPD number" placeholder="Patient name or OPD number" className="mx-3 mt-3 mb-1" />
+                  {group('Today', today)}
+                  {group('Before today', earlier)}
+                  {visible.length === 0 && <Empty title={wanted ? 'No patient matches' : 'None right now'} action={<button type="button" className="btn" onClick={() => { setSearch(''); showFirstOf('all') }}>Show all</button>} />}
                 </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
+
+                {open ? (
+                  <article aria-label={`Prescription for ${patientName(open.patient)}`} className={cn('min-w-0 md:overflow-y-auto', !isReading && 'max-md:hidden')}>
+                    <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setIsReading(false)}>{Icons.chevronLeft}All prescriptions</button>
+                    <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 pt-5 pb-4 max-md:px-4 max-md:pt-1">
+                      <div className="min-w-0">
+                        <h2 className="text-2xl">{patientName(open.patient)}</h2>
+                        <p className="text-md">{[ageSex(open.patient), open.patient.opd_number].filter(Boolean).join(', ')}</p>
+                        <p className="text-mute tabular-nums">Dr. {personName(open.doctor.username)}, {fmtDateTime(utc(open.date_prescribed))}</p>
+                      </div>
+                      <StageSign order={open} />
+                    </header>
+                    <Medicines items={open.items} />
+                    {open.notes && <div className="border-t border-line px-5 py-4 max-md:px-4"><h3 className="text-mute">Note from the doctor</h3><p className="text-lg whitespace-pre-line">{open.notes}</p></div>}
+                    {canManage && (step || canCancel) && (
+                      <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-b-[10px] border-t border-line bg-sheet px-5 py-3.5 max-md:px-4">
+                        {canCancel && <button type="button" className="btn btn-danger" disabled={updateStatus.isPending} onClick={() => setCancelling(open)}>Cancel prescription</button>}
+                        {step && <button type="button" className="btn btn-primary ml-auto max-md:flex-1" disabled={updateStatus.isPending} onClick={() => updateStatus.mutate({ id: open.id, status: step.status, done: step.done })}>{step.label}</button>}
+                      </footer>
+                    )}
+                  </article>
+                ) : (
+                  <div className={cn('p-5', !isReading && 'max-md:hidden')}>
+                    <p className="text-mute">{openId === null ? 'Choose a prescription to read it.' : 'This prescription is no longer in the list. Choose another one.'}</p>
+                    <button type="button" className="btn mt-3 md:hidden" onClick={() => setIsReading(false)}>All prescriptions</button>
+                  </div>
+                )}
+              </div>
+            )}
+          </>}
+      </Sheet>
+
+      <Modal open={!!cancelling} onClose={() => setCancelling(null)} size="sm" title="Cancel this prescription?" footer={<>
+        <button type="button" className="btn" onClick={() => setCancelling(null)}>Keep it</button>
+        <button type="button" className="btn btn-danger" disabled={updateStatus.isPending} onClick={() => cancelling && updateStatus.mutate({ id: cancelling.id, status: 'Cancelled', done: 'Prescription cancelled' })}>Cancel prescription</button>
+      </>}>
+        <p>{plural(cancelling?.items.length ?? 0, 'medicine')} for {patientName(cancelling?.patient)}. It leaves this list and cannot be brought back from here.</p>
+      </Modal>
     </div>
   )
 }

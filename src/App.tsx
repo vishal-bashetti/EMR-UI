@@ -36,9 +36,9 @@ const queryClient = new QueryClient({
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastContainer position="top-right" />
+      <ToastContainer position="bottom-center" autoClose={4000} hideProgressBar />
       <BrowserRouter>
-        <Suspense fallback={<div role="status" className="flex h-dvh items-center justify-center bg-slate-50 text-sm text-slate-500">Loading your workspace…</div>}>
+        <Suspense fallback={<div role="status" className="flex h-dvh items-center justify-center text-mute">Loading your workspace…</div>}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route

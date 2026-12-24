@@ -414,6 +414,7 @@ export interface LabResult {
   ordered_by: number | null
   ordered_date: string
   result_date?: string | null
+  combo_id?: number | null
   patient?: Patient
 }
 
@@ -429,6 +430,8 @@ export interface LabResultInput {
   catalog_id?: number | null
   cost?: number | null
   ordered_by?: number | null
+  combo_id?: number | null
+  result_date?: string | null
 }
 
 // ─── Drugs ───────────────────────────────────────────────────────────────────

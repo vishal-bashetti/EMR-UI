@@ -51,8 +51,8 @@ describe('consultation entry', () => {
   it('routes the dashboard primary action straight to patient selection', async () => {
     mocks.me = user(['manage_clinical', 'view_patients', 'view_appointments'])
     mount(<Routes><Route path="/today" element={<TodayPage />} /><Route path="/visits/new" element={<ConsultationEntryPage />} /></Routes>, '/today')
-    await userEvent.click(screen.getByRole('button', { name: 'New Consultation' }))
-    expect(await screen.findByRole('heading', { name: 'New Consultation' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'New consultation' }))
+    expect(await screen.findByRole('heading', { name: 'New consultation' })).toBeTruthy()
     expect(await screen.findByRole('link', { name: 'Start consultation for Synthetic Patient' })).toBeTruthy()
     expect(screen.getByTestId('location').textContent).toBe('/visits/new?action=start')
   })
@@ -60,8 +60,8 @@ describe('consultation entry', () => {
     mocks.me = user(['view_patients', 'manage_clinical'])
     mount(<Routes><Route path="/visits/new" element={<ConsultationEntryPage />} /></Routes>, '/visits/new')
     await screen.findByText('No consultations for this day.')
-    await userEvent.click(screen.getByRole('link', { name: 'New Consultation' }))
-    expect(await screen.findByRole('heading', { name: 'New Consultation' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('link', { name: 'New consultation' }))
+    expect(await screen.findByRole('heading', { name: 'New consultation' })).toBeTruthy()
     await userEvent.click(await screen.findByRole('link', { name: 'Start consultation for Synthetic Patient' }))
     await screen.findByText('Appointment selection reached')
     expect(screen.getByTestId('location').textContent).toBe('/visits/new?patient_id=20&doctor_id=2')
@@ -97,8 +97,8 @@ describe('role-aware quick actions and patient form', () => {
     mocks.me = user(['view_clinical', 'manage_clinical', 'view_patients'])
     mount(<QuickAddMenu />)
     await userEvent.click(screen.getByRole('button', { name: 'Quick Add' }))
-    expect(screen.queryByRole('button', { name: /New Patient/ })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: /New Prescription/ }))
+    expect(screen.queryByRole('button', { name: /New patient/ })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /New prescription/ }))
     expect(screen.getByTestId('location').textContent).toBe('/visits/new?action=start')
   })
   it('does not render a form or fetch patients for a denied direct URL', () => {
@@ -123,14 +123,14 @@ describe('role-aware quick actions and patient form', () => {
   })
   it('associates every registration field with a label, preserves validation, and names the close control', async () => {
     mount(<PatientsPage />, '/patients?action=new')
-    for (const name of ['OPD Number', 'First Name', 'Last Name', 'Date of Birth', 'Gender', 'Contact Number', 'Email', 'Blood Group', 'Address', 'Language', 'Emergency Contact Name', 'Emergency Contact Phone']) {
+    for (const name of ['OPD number', 'First Name', 'Last Name', 'Date of Birth', 'Gender', 'Contact Number', 'Email', 'Blood Group', 'Address', 'Language', 'Emergency contact name', 'Emergency contact phone']) {
       const input = screen.getByLabelText(new RegExp(`^${name}( \\*)?$`)) as HTMLInputElement
       expect(input.labels?.length).toBe(1)
     }
     const save = screen.getByRole('button', { name: 'Save Patient' })
     await userEvent.click(save)
     expect(mocks.create).not.toHaveBeenCalled()
-    expect((screen.getByLabelText(/^OPD Number/) as HTMLInputElement).validity.valueMissing).toBe(true)
+    expect((screen.getByLabelText(/^OPD number/) as HTMLInputElement).validity.valueMissing).toBe(true)
     await userEvent.click(screen.getByRole('button', { name: 'Close new patient form' }))
     expect(screen.queryByRole('button', { name: 'Save Patient' })).toBeNull()
   })

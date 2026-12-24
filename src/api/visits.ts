@@ -17,10 +17,10 @@ export const getVisitById = (encounterId: number): Promise<VisitResponse> =>
   api.get<VisitResponse>(`/visits/${encounterId}`).then((r) => r.data)
 
 export const createVisit = (data: VisitPayload): Promise<VisitResponse> =>
-  api.post<VisitResponse>('/visits/', data).then((r) => r.data)
+  api.post<VisitResponse>('/visits/', data, { quiet: true }).then((r) => r.data)
 
 export const updateVisit = (id: number, data: VisitPayload): Promise<VisitResponse> =>
-  api.put<VisitResponse>(`/visits/${id}`, data).then((r) => r.data)
+  api.put<VisitResponse>(`/visits/${id}`, data, { quiet: true }).then((r) => r.data)
 
 export const addVisitAmendment = (id: number, data: { reason: string; note: string }): Promise<VisitAmendment> =>
   api.post<VisitAmendment>(`/visits/${id}/amendments`, data).then((r) => r.data)

@@ -1,5 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
+import { toast } from 'react-toastify'
 import { usePatients } from '../hooks/usePatients'
 import {
   useLabCatalog,
@@ -10,677 +14,531 @@ import {
   useUpdateLabResult,
   useLabResults,
   useLabResultsByDate,
-  useDeleteLabResult
+  useDeleteLabResult,
 } from '../hooks/useLabResults'
 import { useCreateLISOrder, useLISStatus } from '../hooks/useLISIntegration'
 import { useClinic } from '../hooks/useSettings'
 import { useMe } from '../hooks/useUsers'
-import type { LabResult, Patient, LabQueueResponseItem } from '../types'
-import { Icons } from '../components/Icons'
 import { pendingLISOrder, completeLISOrder } from '../utils/lisOrderSubmission'
+import { Icons } from '../components/Icons'
+import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, RangeFlag, SearchBox, Sheet, Tabs } from '../components/ui'
+import { rangeStatus } from '../utils/clinical'
+import { cn } from '../utils/cn'
+import { ageSex, fmtDate, fmtMoney, fmtShortDate, patientName, plural, utc } from '../utils/format'
+import { finishedResult } from '../utils/labResults'
+import { can, localDate } from '../utils/workflow'
+import type { LabCatalogItem, LabComboCatalogItem, LabQueueResponseItem, LabResult, Patient } from '../types'
 
-interface PendingGroup {
-  patient: Patient
-  tests: LabQueueResponseItem[]
+type View = 'queue' | 'results'
+interface PendingGroup { patientId: number; patient?: Patient | null; tests: LabQueueResponseItem[] }
+
+/** Unit and normal range come from the clinic's test list. An order that brought its own keeps them. */
+function unitAndRange(result: LabResult, catalog?: LabCatalogItem[]) {
+  const item = catalog?.find(test => test.id === result.catalog_id)
+  return {
+    unit: item?.unit || result.unit || '',
+    reference_range: item && item.min_value !== null && item.max_value !== null ? `${item.min_value} - ${item.max_value}` : result.reference_range || '',
+  }
 }
 
-const inputCls = 'w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white'
-
-function isOutOfRange(valStr: string | null, refStr: string | null): boolean {
-  if (!valStr || !refStr) return false
-  const val = parseFloat(valStr)
-  if (isNaN(val)) return false // if result isn't numeric, we can't reliably compare
-
-  // Handle "min - max" format
-  if (refStr.includes('-')) {
-    const parts = refStr.split('-')
-    if (parts.length >= 2) {
-      const min = parseFloat(parts[0].replace(/[^\d.-]/g, ''))
-      const max = parseFloat(parts[1].replace(/[^\d.-]/g, ''))
-      if (!isNaN(min) && !isNaN(max)) {
-        return val < min || val > max
-      }
-    }
-  }
-  // Handle "< max" format
-  if (refStr.includes('<')) {
-    const max = parseFloat(refStr.replace(/[^\d.-]/g, ''))
-    if (!isNaN(max)) return val >= max
-  }
-  // Handle "> min" format
-  if (refStr.includes('>')) {
-    const min = parseFloat(refStr.replace(/[^\d.-]/g, ''))
-    if (!isNaN(min)) return val <= min
-  }
-
-  return false
+const pendingOrders = (queue?: LabQueueResponseItem[]) => queue?.filter(item => item.lab_result.status === 'Pending') ?? []
+const patientFacts = (patient?: Patient | null) => patient ? [ageSex(patient), patient.opd_number || `ID ${patient.id}`].filter(Boolean).join(', ') : ''
+const serverDetail = (error: unknown) => {
+  const detail = isAxiosError(error) ? (error.response?.data as { detail?: unknown } | undefined)?.detail : undefined
+  return typeof detail === 'string' ? detail : undefined
 }
 
-export default function LabDashboardPage() {
-  const { data: clinic } = useClinic()
-  const [activeTab, setActiveTab] = useState<'create' | 'queue' | 'reports'>('create')
-
-  const [searchQuery, setSearchQuery] = useState('')
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
-
+function useSettled(value: string) {
+  const [settled, setSettled] = useState(value)
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearchQuery(searchQuery), 300)
-    return () => clearTimeout(t)
-  }, [searchQuery])
+    const timer = setTimeout(() => setSettled(value), 300)
+    return () => clearTimeout(timer)
+  }, [value])
+  return settled
+}
 
-  const { data: patients } = usePatients(debouncedSearchQuery || undefined, { enabled: activeTab === 'create' })
-  const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null)
+/* ─── Order a test ─── */
 
-  const [page, setPage] = useState(1)
-  const itemsPerPage = 5
+function OrderTests({ onClose }: { onClose: () => void }) {
+  const [search, setSearch] = useState('')
+  const settledSearch = useSettled(search)
+  const [limit, setLimit] = useState(6)
+  const [patient, setPatient] = useState<Patient | null>(null)
+  const [testSearch, setTestSearch] = useState('')
+  const [sending, setSending] = useState<string | null>(null)
+  const [ordered, setOrdered] = useState<string[]>([])
+  const [problem, setProblem] = useState('')
 
-  useEffect(() => {
-    setPage(1)
-  }, [searchQuery])
-
-  const paginatedPatients = patients?.slice((page - 1) * itemsPerPage, page * itemsPerPage)
-  const totalPages = patients ? Math.ceil(patients.length / itemsPerPage) : 0
-
-  const { data: labCatalog } = useLabCatalog(undefined, { enabled: activeTab === 'create' })
-  const { data: comboCatalog } = useComboCatalog(undefined, { enabled: activeTab === 'create' })
+  const patients = usePatients(settledSearch || undefined)
+  const catalog = useLabCatalog()
+  const combos = useComboCatalog()
   const lisStatus = useLISStatus()
   const createLISOrder = useCreateLISOrder()
-
   const createLab = useCreateLabResult()
   const orderCombo = useOrderCombo()
-
-  // Fulfillment State
-  const { data: queue } = useLabQueue(undefined, { enabled: activeTab === 'queue' })
-  const updateLab = useUpdateLabResult()
-  const deleteLab = useDeleteLabResult()
-  const { data: me } = useMe()
-  const isAdmin = me?.role?.name?.toLowerCase() === 'admin'
-
-  const [bulkLabValues, setBulkLabValues] = useState<Record<number, { result_value: string, unit: string, reference_range: string }>>({})
-  const [savingProgress, setSavingProgress] = useState<{ patientId: number, current: number, total: number } | null>(null)
-
-  // Reports State
-  const [reportSearchQuery, setReportSearchQuery] = useState('')
-  const [debouncedReportSearchQuery, setDebouncedReportSearchQuery] = useState('')
-
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedReportSearchQuery(reportSearchQuery), 300)
-    return () => clearTimeout(t)
-  }, [reportSearchQuery])
-
-  const { data: reportPatients } = usePatients(debouncedReportSearchQuery || undefined, { enabled: activeTab === 'reports' })
-  const [selectedReportPatientId, setSelectedReportPatientId] = useState<number | null>(null)
-  const { data: patientLabResults } = useLabResults(selectedReportPatientId || undefined, { enabled: activeTab === 'reports' })
-  const [reportDate, setReportDate] = useState(new Date().toISOString().split('T')[0])
-  const { data: dateLabResults } = useLabResultsByDate(!selectedReportPatientId && reportDate ? reportDate : undefined, { enabled: activeTab === 'reports' })
-  const [printingPatientId, setPrintingPatientId] = useState<number | null>(null)
-
-  const pendingQueue = queue?.filter(q => q.lab_result.status === 'Pending') || []
-  const completedReports: LabResult[] = selectedReportPatientId
-    ? patientLabResults?.filter((r: LabResult) => r.status === 'Completed') || []
-    : dateLabResults?.filter(r => r.lab_result.status === 'Completed').map(r => ({ ...r.lab_result, patient: r.patient })) || []
 
   const isLisConfigured = !!lisStatus.data?.configured
   const isLisConnected = !!lisStatus.data?.connected
 
-  const handleOrderSingle = (catalogId: number, testName: string) => {
-    if (!selectedPatientId) return
-    const selected = labCatalog?.find(test => test.id === catalogId)
-    if (isLisConfigured) {
-      if (!isLisConnected) {
-        alert('The laboratory system is configured but temporarily unavailable. Please retry once connection is restored.')
-        return
-      }
-      if (!selected?.lis_code) {
-        alert('This test does not have a mapped LIS code in the catalog.')
-        return
-      }
-      const submissionKey = JSON.stringify(['lis-pending', lisStatus.data?.connection_id || lisStatus.data?.host, selectedPatientId, 'test', selected.lis_code])
-      let sourceId: string
-      try { sourceId = pendingLISOrder(submissionKey) } catch {
-        alert('Could not save this order for safe retry. Enable browser storage before placing the order.')
-        return
-      }
-      createLISOrder.mutate({
-        patient_id: selectedPatientId,
-        test_codes: [selected.lis_code],
-        source_id: sourceId,
-        notes: 'Ordered from EMR Lab Dashboard'
-      }, {
-        onSuccess: () => {
-          completeLISOrder(submissionKey)
-          alert('Test order sent to the connected LIS.')
-        },
-        onError: (err: unknown) => {
-          const detail = isAxiosError(err) ? (err.response?.data as { detail?: string })?.detail : undefined
-          alert(`Could not send order to LIS: ${detail || 'Check the connection and try again.'}`)
-        },
-      })
-      return
+  const place = async (key: string, name: string, request: () => Promise<unknown>) => {
+    setProblem('')
+    setSending(key)
+    try {
+      await request()
+    } catch (error) {
+      setProblem(`${name} was not ordered. ${serverDetail(error) || 'Check the connection and try again.'}`)
+      return false
+    } finally {
+      setSending(null)
     }
-    createLab.mutate({
-      patient_id: selectedPatientId,
-      catalog_id: catalogId,
-      test_name: testName,
-      status: 'Pending',
-    }, {
-      onSuccess: () => alert('Test ordered successfully!')
-    })
+    setOrdered(current => [...current, key])
+    toast.success(isLisConfigured ? `${name} sent to the laboratory` : `${name} ordered`)
+    return true
   }
 
-  const handleOrderCombo = (comboId: number) => {
-    if (!selectedPatientId) return
-    const selected = comboCatalog?.find(combo => combo.id === comboId)
-    if (isLisConfigured) {
-      if (!isLisConnected) {
-        alert('The laboratory system is configured but temporarily unavailable. Please retry once connection is restored.')
-        return
-      }
-      if (!selected?.lis_test_codes?.length) {
-        alert('This combo does not have mapped LIS test codes.')
-        return
-      }
-      const submissionKey = JSON.stringify(['lis-pending', lisStatus.data?.connection_id || lisStatus.data?.host, selectedPatientId, 'combo', selected.lis_code, [...selected.lis_test_codes].sort()])
-      let sourceId: string
-      try { sourceId = pendingLISOrder(submissionKey) } catch {
-        alert('Could not save this order for safe retry. Enable browser storage before placing the order.')
-        return
-      }
-      createLISOrder.mutate({
-        patient_id: selectedPatientId,
-        test_codes: selected.lis_test_codes,
-        package_codes: selected.lis_code ? [selected.lis_code] : undefined,
-        source_id: sourceId,
-        notes: `Combo order ${selected.name}`
-      }, {
-        onSuccess: () => {
-          completeLISOrder(submissionKey)
-          alert('Combo order sent to the connected LIS.')
-        },
-        onError: (err: unknown) => {
-          const detail = isAxiosError(err) ? (err.response?.data as { detail?: string })?.detail : undefined
-          alert(`Could not send combo order to LIS: ${detail || 'Check the connection and try again.'}`)
-        },
-      })
+  const sendToLab = async (key: string, name: string, submissionKey: string, order: { patient_id: number; test_codes: string[]; package_codes?: string[]; notes: string }) => {
+    let sourceId: string
+    try { sourceId = pendingLISOrder(submissionKey) } catch {
+      setProblem(`${name} was not ordered, because this browser does not let the app keep a record of the order. Allow this site to store data, then try again.`)
       return
     }
-    orderCombo.mutate({ patient_id: selectedPatientId, combo_id: comboId }, {
-      onSuccess: () => alert('Combo ordered successfully!')
-    })
+    // The same source id is used until the laboratory confirms, so trying again cannot order twice.
+    if (await place(key, name, () => createLISOrder.mutateAsync({ ...order, source_id: sourceId }))) completeLISOrder(submissionKey)
   }
 
-  const groupedPending: PendingGroup[] = Object.values(pendingQueue.reduce((acc, curr) => {
-    if (!acc[curr.patient.id]) acc[curr.patient.id] = { patient: curr.patient, tests: [] }
-    acc[curr.patient.id].tests.push(curr)
-    return acc
-  }, {} as Record<number, PendingGroup>))
+  const orderTest = async (test: LabCatalogItem) => {
+    if (!patient) return
+    const key = `test-${test.id}`
+    if (!isLisConfigured) {
+      await place(key, test.name, () => createLab.mutateAsync({ patient_id: patient.id, catalog_id: test.id, test_name: test.name, status: 'Pending' }))
+      return
+    }
+    if (!isLisConnected) return setProblem(`${test.name} was not ordered. The laboratory system cannot be reached right now, try again later.`)
+    if (!test.lis_code) return setProblem(`${test.name} was not ordered, because it has no code in the laboratory system.`)
+    const submissionKey = JSON.stringify(['lis-pending', lisStatus.data?.connection_id || lisStatus.data?.host, patient.id, 'test', test.lis_code])
+    await sendToLab(key, test.name, submissionKey, { patient_id: patient.id, test_codes: [test.lis_code], notes: 'Ordered from EMR Lab Dashboard' })
+  }
 
-  const handleBulkSave = async (patientId: number, tests: typeof pendingQueue) => {
-    const testsToSave = tests.filter(t => bulkLabValues[t.lab_result.id]?.result_value)
-    if (testsToSave.length === 0) return alert('No results entered to save.')
+  const orderPackage = async (combo: LabComboCatalogItem) => {
+    if (!patient) return
+    const key = `combo-${combo.id}`
+    if (!isLisConfigured) {
+      await place(key, combo.name, () => orderCombo.mutateAsync({ patient_id: patient.id, combo_id: combo.id }))
+      return
+    }
+    if (!isLisConnected) return setProblem(`${combo.name} was not ordered. The laboratory system cannot be reached right now, try again later.`)
+    if (!combo.lis_test_codes?.length) return setProblem(`${combo.name} was not ordered, because its tests have no codes in the laboratory system.`)
+    const submissionKey = JSON.stringify(['lis-pending', lisStatus.data?.connection_id || lisStatus.data?.host, patient.id, 'combo', combo.lis_code, [...combo.lis_test_codes].sort()])
+    await sendToLab(key, combo.name, submissionKey, { patient_id: patient.id, test_codes: combo.lis_test_codes, package_codes: combo.lis_code ? [combo.lis_code] : undefined, notes: `Combo order ${combo.name}` })
+  }
 
-    setSavingProgress({ patientId, current: 0, total: testsToSave.length })
+  const wanted = testSearch.trim().toLowerCase()
+  const packages = combos.data?.filter(combo => combo.name.toLowerCase().includes(wanted)) ?? []
+  const tests = catalog.data?.filter(test => test.name.toLowerCase().includes(wanted)) ?? []
+  const isListFailed = lisStatus.isError || catalog.isError || combos.isError
+  const reloadList = () => {
+    if (lisStatus.isError) void lisStatus.refetch()
+    else { void catalog.refetch(); void combos.refetch() }
+  }
 
-    for (let i = 0; i < testsToSave.length; i++) {
-      const t = testsToSave[i]
-      const vals = bulkLabValues[t.lab_result.id]
-      const catItem = labCatalog?.find(c => c.id === t.lab_result.catalog_id)
-      const unit = catItem?.unit || ''
-      const reference_range = catItem && catItem.min_value !== null && catItem.max_value !== null
-        ? `${catItem.min_value} - ${catItem.max_value}`
-        : ''
+  const row = (key: string, name: string, facts: (string | false | null)[], order: () => void) => (
+    <li key={key} className="flex items-center gap-3 py-2">
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{name}</p>
+        {facts.some(Boolean) && <p className="text-sm text-mute">{facts.filter(Boolean).join(', ')}</p>}
+      </div>
+      {ordered.includes(key) && <span className="status status-ok">{Icons.check}Ordered</span>}
+      <button type="button" className={cn('btn btn-sm', ordered.includes(key) && 'btn-quiet')} disabled={sending !== null} onClick={order} aria-label={`Order ${name}${ordered.includes(key) ? ' again' : ''}`}>
+        {sending === key ? (isLisConfigured ? 'Sending…' : 'Ordering…') : ordered.includes(key) ? 'Order again' : 'Order'}
+      </button>
+    </li>
+  )
 
+  return (
+    <Modal onClose={onClose} title="Order a test" size="lg" closeLabel="Close" footer={<>
+      {ordered.length > 0 && <p className="mr-auto text-mute">{ordered.length} ordered for {patientName(patient)}</p>}
+      <button type="button" className={cn('btn', ordered.length > 0 && 'btn-primary')} onClick={onClose}>{ordered.length ? 'Done' : 'Close'}</button>
+    </>}>
+      {isLisConfigured && !isLisConnected && <Notice tone="warn" title="The laboratory system cannot be reached" className="mb-4">Tests cannot be ordered until the connection is back.</Notice>}
+
+      {!patient ? (
+        <div className="min-h-72">
+          <Field label="Who is it for?">
+            <input type="search" data-autofocus className="input" autoComplete="off" placeholder="Name, phone or OPD number" value={search} onChange={event => { setSearch(event.target.value); setLimit(6) }} />
+          </Field>
+          {patients.isPending ? <Loading rows={4} label="Loading patients…" className="px-0" />
+            : !patients.data ? <LoadError what="the patients" onRetry={() => void patients.refetch()} className="mx-0 mt-4" />
+            : patients.data.length === 0 ? <p className="py-4 text-mute">{settledSearch ? 'No patient matches.' : 'No patients are registered yet.'}</p>
+            : <ul className="mt-2 divide-y divide-line">
+                {patients.data.slice(0, limit).map(item => (
+                  <li key={item.id}>
+                    <button type="button" className="w-full rounded-md px-2.5 py-2.5 text-left hover:bg-pen-tint" onClick={() => { setPatient(item); setOrdered([]); setProblem('') }}>
+                      <span className="block font-semibold">{patientName(item)}</span>
+                      <span className="block text-sm text-mute">{[patientFacts(item), item.contact_number].filter(Boolean).join(', ')}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>}
+          {(patients.data?.length ?? 0) > limit && <button type="button" className="btn btn-quiet mt-1" onClick={() => setLimit(limit + 20)}>Show more, {patients.data!.length - limit} left</button>}
+        </div>
+      ) : (
+        <div className="min-h-72">
+          <div className="mb-4 flex items-center gap-3 rounded-[7px] bg-well px-3.5 py-2.5">
+            <div className="min-w-0 flex-1"><p className="font-semibold">{patientName(patient)}</p><p className="text-sm text-mute">{patientFacts(patient)}</p></div>
+            <button type="button" className="btn btn-quiet btn-sm" disabled={sending !== null} onClick={() => { setPatient(null); setOrdered([]); setProblem('') }}>Change patient</button>
+          </div>
+          {problem && <Notice tone="alert" role="alert" className="mb-4">{problem}</Notice>}
+          {isListFailed ? <LoadError what="the list of tests" onRetry={reloadList} className="mx-0" />
+            : catalog.isLoading || combos.isLoading || !catalog.data || !combos.data ? <Loading rows={5} label="Loading the list of tests…" className="px-0" />
+            : <>
+              <Field label="Test or package">
+                <input type="search" autoFocus autoComplete="off" className="input" placeholder="Type part of the name" value={testSearch} onChange={event => setTestSearch(event.target.value)} />
+              </Field>
+              {packages.length > 0 && <section aria-label="Packages" className="mt-4"><h3 className="text-mute">Packages</h3>
+                <ul className="divide-y divide-line">{packages.map(combo => row(`combo-${combo.id}`, combo.name, [plural((isLisConfigured ? combo.lis_test_codes : combo.test_ids)?.length ?? 0, 'test'), !isLisConfigured && combo.description, combo.price > 0 && fmtMoney(combo.price)], () => void orderPackage(combo)))}</ul></section>}
+              {tests.length > 0 && <section aria-label="Tests" className="mt-4"><h3 className="text-mute">Tests</h3>
+                <ul className="divide-y divide-line">{tests.map(test => row(`test-${test.id}`, test.name, [test.price > 0 && fmtMoney(test.price)], () => void orderTest(test)))}</ul></section>}
+              {!packages.length && !tests.length && <p className="py-4 text-mute">{wanted ? 'No test matches.' : 'No tests are set up yet. Add them in Settings.'}</p>}
+            </>}
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+/* ─── Enter results ─── */
+
+/** Stays mounted behind the other tab, so typed results are never lost. */
+function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: boolean; queue: ReturnType<typeof useLabQueue>; canWrite: boolean; isAdmin: boolean }) {
+  const queryClient = useQueryClient()
+  // Needed here for the units and normal ranges.
+  const catalog = useLabCatalog(undefined, { enabled: isActive })
+  const lisStatus = useLISStatus()
+  const updateLab = useUpdateLabResult()
+  const deleteLab = useDeleteLabResult()
+
+  const [search, setSearch] = useState('')
+  const [openId, setOpenId] = useState<number | null>(null)
+  const [isWriting, setIsWriting] = useState(false)
+  const [values, setValues] = useState<Record<number, string>>({})
+  const [notSaved, setNotSaved] = useState<number[]>([])
+  const [saving, setSaving] = useState<{ patientId: number; current: number; total: number } | null>(null)
+  const [deleting, setDeleting] = useState<LabQueueResponseItem | null>(null)
+  const form = useRef<HTMLFormElement>(null)
+
+  const pending = pendingOrders(queue.data)
+  const groups = [...pending.reduce((map, item) => {
+    const patientId = item.patient?.id ?? item.lab_result.patient_id
+    const group = map.get(patientId) ?? { patientId, patient: item.patient, tests: [] }
+    group.tests.push(item)
+    return map.set(patientId, group)
+  }, new Map<number, PendingGroup>()).values()]
+  const nameOf = (group: PendingGroup) => patientName(group.patient, `Patient ${group.patientId}`)
+  const wanted = search.trim().toLowerCase()
+  const visible = groups.filter(group => !wanted || [nameOf(group), group.patient?.opd_number, group.patient?.contact_number, ...group.tests.map(test => test.lab_result.test_name)].filter(Boolean).join(' ').toLowerCase().includes(wanted))
+  const typed = (tests: LabQueueResponseItem[]) => tests.filter(test => values[test.lab_result.id]?.trim())
+
+  const open = groups.find(group => group.patientId === openId)
+  if (openId === null && groups.length) setOpenId(groups[0].patientId)
+
+  const isListLoading = catalog.isLoading
+  const isListFailed = lisStatus.isError || catalog.isError
+
+  const save = async (event: FormEvent, group: PendingGroup) => {
+    event.preventDefault()
+    const filled = typed(group.tests)
+    if (!filled.length || saving) return
+    setNotSaved([])
+    setSaving({ patientId: group.patientId, current: 0, total: filled.length })
+    const failed: number[] = []
+    for (const [index, { lab_result: result }] of filled.entries()) {
       try {
         await updateLab.mutateAsync({
-          id: t.lab_result.id,
-          data: {
-            ...vals,
-            unit,
-            reference_range,
-            status: 'Completed',
-            test_name: t.lab_result.test_name,
-            patient_id: patientId,
-          }
+          id: result.id,
+          data: finishedResult(result, { result_value: values[result.id].trim(), ...unitAndRange(result, catalog.data) }),
         })
-        setSavingProgress({ patientId, current: i + 1, total: testsToSave.length })
-      } catch (err) {
-        console.error('Failed to update lab test', t.lab_result.id, err)
+        setValues(current => { const next = { ...current }; delete next[result.id]; return next })
+      } catch {
+        failed.push(result.id)
       }
+      setSaving({ patientId: group.patientId, current: index + 1, total: filled.length })
     }
-
-    setSavingProgress(null)
-    setBulkLabValues(prev => {
-      const next = { ...prev }
-      testsToSave.forEach(t => delete next[t.lab_result.id])
-      return next
-    })
+    void queryClient.invalidateQueries({ queryKey: ['labResultsByDate'] })
+    await queryClient.invalidateQueries({ queryKey: ['labQueue'] })
+    setSaving(null)
+    setNotSaved(failed)
+    const done = filled.length - failed.length
+    if (done) toast.success(`${plural(done, 'result')} saved for ${nameOf(group)}`)
+    // All of this patient's tests are in: go on with the next patient.
+    if (done === group.tests.length) { setOpenId(visible.find(other => other.patientId !== group.patientId)?.patientId ?? null); setIsWriting(false) }
   }
 
-  const handlePrintPatient = (patientId: number) => {
-    setPrintingPatientId(patientId)
+  // Enter goes to the next field, and only the button saves: a saved result goes to the patient.
+  const onResultKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    const stops = [...event.currentTarget.form!.querySelectorAll<HTMLElement>('[data-result], [type="submit"]:not(:disabled)')]
+    stops[stops.indexOf(event.currentTarget) + 1]?.focus()
+  }
+
+  const choose = (patientId: number) => {
+    setOpenId(patientId)
+    setIsWriting(true)
+    requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[data-result]')?.focus())
+  }
+
+  if (!isActive) return null
+  if (queue.isPending) return <Loading rows={6} label="Loading the orders…" />
+  if (!queue.data) return <LoadError what="the lab orders" onRetry={() => void queue.refetch()} className="mt-5" />
+
+  return (
+    <>
+      {queue.isError && <LoadError what="the latest orders, so this list may be out of date" onRetry={() => void queue.refetch()} className="mt-3 mb-3 flex-none" />}
+      {!groups.length ? <Empty title="No tests are waiting for a result" sub="A test appears here as soon as it is ordered." /> : (
+        <div className="grid min-h-0 flex-1 divide-line md:grid-cols-[minmax(250px,330px)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:divide-x">
+          <div className={cn('min-w-0 md:overflow-y-auto', isWriting && 'max-md:hidden')}>
+            <SearchBox value={search} onChange={setSearch} label="Find by patient, OPD number, phone or test" placeholder="Patient or test" className="m-3" />
+            <ul aria-label="Patients with tests waiting for a result" className="divide-y divide-line">
+              {visible.map(group => {
+                const isOpen = group.patientId === open?.patientId
+                const started = typed(group.tests).length
+                return (
+                  <li key={group.patientId}>
+                    <button type="button" aria-current={isOpen ? 'true' : undefined} onClick={() => choose(group.patientId)}
+                      className={cn('w-full px-5 py-3 text-left focus-visible:-outline-offset-2 max-md:px-4', isOpen ? 'md:bg-pen-tint' : 'hover:bg-well')}>
+                      <span className="flex justify-between gap-3"><span className="min-w-0 truncate font-semibold">{nameOf(group)}</span><span className="flex-none text-sm text-mute tabular-nums">{fmtShortDate(group.tests[0].lab_result.ordered_date)}</span></span>
+                      <span className="block truncate text-sm text-mute">{group.tests.map(test => test.lab_result.test_name).join(', ')}</span>
+                      {started > 0 && <span className="block text-sm text-warn">{plural(started, 'result')} typed, not saved</span>}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            {!visible.length && <Empty title="No order matches" action={<button type="button" className="btn" onClick={() => setSearch('')}>Show all orders</button>} />}
+          </div>
+
+          {open ? (
+            <form key={open.patientId} ref={form} aria-label={`Results for ${nameOf(open)}`} onSubmit={event => void save(event, open)} className={cn('min-w-0 md:overflow-y-auto', !isWriting && 'max-md:hidden')}>
+              <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setIsWriting(false)}>{Icons.chevronLeft}All patients</button>
+              <header className="px-5 pt-5 pb-3 max-md:px-4 max-md:pt-1">
+                <h2 className="text-xl"><Link to={`/patients/${open.patientId}`} className="link link-ink !font-bold">{nameOf(open)}</Link></h2>
+                <p className="text-mute">{[patientFacts(open.patient), `${plural(open.tests.length, 'test')} waiting for a result`].filter(Boolean).join(', ')}</p>
+              </header>
+              {isListFailed && canWrite && <LoadError what="units and normal ranges. Results saved now may be kept without them" onRetry={() => void (lisStatus.isError ? lisStatus.refetch() : catalog.refetch())} />}
+
+              <table className="data-table is-cards">
+                <thead><tr><th>Test</th><th>Result</th><th>Normal</th><th>Ordered</th>{isAdmin && <th><span className="sr-only">Actions</span></th>}</tr></thead>
+                <tbody>
+                  {open.tests.map(test => {
+                    const { id, test_name, ordered_date } = test.lab_result
+                    const { unit, reference_range } = unitAndRange(test.lab_result, catalog.data)
+                    const value = values[id] ?? ''
+                    return (
+                      <tr key={id}>
+                        <td className="font-semibold">{test_name}</td>
+                        <td className="max-md:mt-1">
+                          {canWrite ? (
+                            <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                              <input data-result className="input w-36 text-lg font-semibold tabular-nums max-md:w-40" autoComplete="off" aria-label={`Result for ${test_name}`} aria-describedby={`normal-${id}`} aria-invalid={notSaved.includes(id) || undefined}
+                                disabled={saving?.patientId === open.patientId} value={value} onChange={event => setValues(current => ({ ...current, [id]: event.target.value }))} onKeyDown={onResultKey} />
+                              {unit && <span className="text-mute">{unit}</span>}
+                              <span aria-live="polite"><RangeFlag status={rangeStatus(value, reference_range)} /></span>
+                            </span>
+                          ) : <span className="text-mute">Waiting for a result</span>}
+                          {notSaved.includes(id) && <p role="alert" className="field-error">Not saved. What you typed is still here, try again.</p>}
+                        </td>
+                        <td data-label="Normal" id={`normal-${id}`} className="tabular-nums">{reference_range ? <>{reference_range}{unit && <span className="text-mute"> {unit}</span>}</> : <span className="text-mute">{isListLoading ? 'Loading…' : isListFailed ? 'Not loaded' : 'No range set'}</span>}</td>
+                        <td data-label="Ordered" className="text-mute tabular-nums">{fmtDate(utc(ordered_date))}</td>
+                        {isAdmin && <td className="card-side text-right"><button type="button" className="x-btn ml-auto" aria-label={`Delete the order for ${test_name}`} title="Delete this order" onClick={() => setDeleting(test)}>{Icons.trash}</button></td>}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+
+              {canWrite && (
+                <footer className="sticky bottom-0 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 rounded-b-[10px] border-t border-line bg-sheet px-5 py-3.5 max-md:px-4">
+                  <p role="status" className="text-mute">{saving?.patientId === open.patientId ? `Saving ${Math.min(saving.current + 1, saving.total)} of ${saving.total}…` : typed(open.tests).length < open.tests.length ? 'Leave a test empty if its result is not ready.' : ''}</p>
+                  <button type="submit" className="btn btn-primary max-md:flex-1" disabled={!typed(open.tests).length || !!saving || isListLoading}>{typed(open.tests).length ? `Save ${plural(typed(open.tests).length, 'result')}` : 'Save results'}</button>
+                </footer>
+              )}
+            </form>
+          ) : (
+            <div className={cn('p-5', !isWriting && 'max-md:hidden')}>
+              <p className="text-mute">Nothing is waiting for this patient any more. Choose another one.</p>
+              <button type="button" className="btn mt-3 md:hidden" onClick={() => setIsWriting(false)}>All patients</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <Modal open={!!deleting} onClose={() => { setDeleting(null); deleteLab.reset() }} size="sm" title="Delete this order?" footer={<>
+        <button type="button" className="btn" onClick={() => { setDeleting(null); deleteLab.reset() }}>Keep it</button>
+        <button type="button" className="btn btn-danger" disabled={deleteLab.isPending} onClick={() => deleting && deleteLab.mutate(deleting.lab_result.id, { onSuccess: () => { setDeleting(null); toast.success('Order deleted') } })}>Delete order</button>
+      </>}>
+        <p>{deleting?.lab_result.test_name} for {patientName(deleting?.patient)}, ordered {fmtDate(utc(deleting?.lab_result.ordered_date))}. This cannot be undone.</p>
+        {deleteLab.isError && <Notice tone="alert" role="alert" className="mt-4">The order was not deleted. Try again.</Notice>}
+      </Modal>
+    </>
+  )
+}
+
+/* ─── Finished results, ready to print ─── */
+
+function FinishedResults({ isActive }: { isActive: boolean }) {
+  const { data: clinic } = useClinic()
+  const [search, setSearch] = useState('')
+  const settledSearch = useSettled(search)
+  const [patient, setPatient] = useState<Patient | null>(null)
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0])
+  const [printingId, setPrintingId] = useState<number | null>(null)
+
+  const patients = usePatients(settledSearch || undefined, { enabled: isActive })
+  const ofPatient = useLabResults(patient?.id, { enabled: isActive })
+  const ofDate = useLabResultsByDate(!patient && date ? date : undefined, { enabled: isActive })
+  const source = patient ? ofPatient : ofDate
+
+  const results: LabResult[] = patient
+    ? ofPatient.data?.filter(result => result.status === 'Completed') ?? []
+    : ofDate.data?.filter(item => item.lab_result.status === 'Completed').map(item => ({ ...item.lab_result, patient: item.patient })) ?? []
+
+  const reports = [...results.reduce((map, result) => {
+    const id = result.patient_id || result.patient?.id
+    if (!id) return map
+    const report = map.get(id) ?? { id, patient: patient ?? result.patient, days: new Map<string, LabResult[]>() }
+    const day = localDate(new Date(utc(result.result_date || result.ordered_date)))
+    report.days.set(day, [...(report.days.get(day) ?? []), result])
+    return map.set(id, report)
+  }, new Map<number, { id: number; patient?: Patient | null; days: Map<string, LabResult[]> }>()).values()]
+
+  const print = (id: number) => {
+    setPrintingId(id)
     setTimeout(() => {
       window.print()
-      setPrintingPatientId(null)
+      setPrintingId(null)
     }, 100)
   }
 
+  if (!isActive) return null
+
+  const isSearching = search.length > 0 && !patient
+  const contacts = [clinic?.phone && `Phone: ${clinic.phone}`, clinic?.whatsapp && `WhatsApp: ${clinic.whatsapp}`, clinic?.support_email && `Email: ${clinic.support_email}`, clinic?.website && `Website: ${clinic.website}`].filter(Boolean)
+
   return (
-    <div className="p-8 max-w-6xl">
-      <div className="card p-6 bg-gradient-to-r from-white via-emerald-50/20 to-white border border-slate-200/80 shadow-xs flex items-center justify-between mb-8 print:hidden">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Laboratory Dashboard</h1>
-          <p className="text-slate-500 text-sm mt-1">Manage lab orders, results, and reports.</p>
-        </div>
-      </div>
-
-      <div className="flex gap-4 border-b border-slate-200 mb-6 print:hidden">
-        <button
-          onClick={() => setActiveTab('create')}
-          className={`pb-3 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${activeTab === 'create' ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
-        >
-          Create Order
-        </button>
-        <button
-          onClick={() => setActiveTab('queue')}
-          className={`pb-3 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${activeTab === 'queue' ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
-        >
-          Fulfillment Queue
-        </button>
-        <button
-          onClick={() => setActiveTab('reports')}
-          className={`pb-3 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${activeTab === 'reports' ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
-        >
-          Reports & Printing
-        </button>
-      </div>
-
-      {activeTab === 'create' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 print:hidden">
-          <div className="card p-6 shadow-xs">
-            <div className="flex items-center gap-3 mb-5">
-              <div className="size-8 rounded-xl badge-icon-emerald flex items-center justify-center font-bold text-xs shadow-2xs">
-                {Icons.users}
-              </div>
-              <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wide">1. Select Patient</h2>
-            </div>
-            <input
-              type="text"
-              placeholder="Search patients by name..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full border border-border rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all bg-slate-50 focus:bg-white"
-            />
-            <div className="mt-5 space-y-3 max-h-72 overflow-y-auto pr-1 pb-1">
-              {paginatedPatients?.map(p => {
-                const isSelected = selectedPatientId === p.id;
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => setSelectedPatientId(p.id)}
-                    className={`group flex items-center justify-between p-4 rounded-xl cursor-pointer transition-all duration-200 border ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-emerald-50 to-teal-50/50 border-emerald-500 shadow-2xs'
-                        : 'bg-white border-border hover:border-emerald-200 hover:shadow-xs'
-                    }`}
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm shadow-2xs transition-colors ${
-                        isSelected ? 'bg-gradient-to-br from-emerald-600 to-teal-700 text-white' : 'bg-slate-100 text-slate-600 group-hover:bg-emerald-50 group-hover:text-emerald-700'
-                      }`}>
-                        {p.first_name[0]}{p.last_name[0]}
-                      </div>
-                      <div>
-                        <p className={`text-sm font-bold ${isSelected ? 'text-primary-900' : 'text-slate-800'}`}>
-                          {p.first_name} {p.last_name}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-1 flex items-center gap-2">
-                          <span className="font-semibold text-slate-600">ID: {p.id}</span>
-                          <span>•</span>
-                          <span>📞 {p.contact_number}</span>
-                        </p>
-                      </div>
-                    </div>
-                    {isSelected && (
-                      <div className="w-6 h-6 rounded-full bg-primary-600 flex items-center justify-center text-white shadow-sm">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between mt-6 bg-slate-50 p-2 rounded-xl border border-slate-100">
-                <button
-                  disabled={page === 1}
-                  onClick={() => setPage(p => p - 1)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg shadow-sm hover:bg-slate-50 hover:text-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                  &larr; Prev
-                </button>
-                <span className="text-xs font-bold text-slate-500 bg-white px-3 py-1.5 rounded-lg border border-slate-200 shadow-sm">
-                  {page} <span className="text-slate-400 font-medium">/ {totalPages}</span>
-                </span>
-                <button
-                  disabled={page === totalPages}
-                  onClick={() => setPage(p => p + 1)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg shadow-sm hover:bg-slate-50 hover:text-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                  Next &rarr;
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className={`card p-6 shadow-sm transition-opacity duration-300 ${!selectedPatientId ? 'opacity-50 pointer-events-none grayscale-[50%]' : ''}`}>
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-8 h-8 rounded-full bg-accent-50 flex items-center justify-center text-accent-600">
-                {Icons.flask}
-              </div>
-              <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wide">2. Order Tests</h2>
-            </div>
-
-            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 ml-1">Combo Profiles</h3>
-            <div className="space-y-3 mb-8">
-              {comboCatalog?.map(c => (
-                <div key={c.id} className="group flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-white rounded-lg border border-border hover:border-accent-300 hover:shadow-md transition-all gap-4">
-                  <div>
-                    <p className="text-sm font-bold text-slate-800 group-hover:text-accent-700 transition-colors">{c.name}</p>
-                    <p className="text-xs text-slate-500 mt-1">{c.description}</p>
-                  </div>
-                  <button disabled={!!lisStatus.data?.connected && createLISOrder.isPending} onClick={() => handleOrderCombo(c.id)} className="w-full sm:w-auto text-xs font-bold bg-accent-50 text-accent-700 px-4 py-2 rounded-md hover:bg-accent-600 hover:text-white transition-all shadow-sm shrink-0 disabled:opacity-60">
-                    {lisStatus.data?.connected && createLISOrder.isPending ? 'Sending…' : 'Order Combo'}
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 ml-1">Individual Tests</h3>
-            <div className="space-y-3 max-h-64 overflow-y-auto pr-1 pb-1">
-              {labCatalog?.map(c => (
-                <div key={c.id} className="group flex items-center justify-between p-4 bg-white rounded-lg border border-border hover:border-primary-200 hover:shadow-md transition-all">
-                  <p className="text-sm font-bold text-slate-800 group-hover:text-primary-700 transition-colors">{c.name}</p>
-                  <button disabled={!!lisStatus.data?.connected && createLISOrder.isPending} onClick={() => handleOrderSingle(c.id, c.name)} className="btn btn-primary px-4 py-2 text-xs disabled:opacity-60">
-                    {lisStatus.data?.connected && createLISOrder.isPending ? 'Sending…' : 'Order Single'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'queue' && (
-        <div className="space-y-6 print:hidden">
-          {groupedPending.map(({ patient, tests }) => (
-            <div key={patient.id} className="card overflow-hidden shadow-sm">
-              <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-                <div>
-                  <h3 className="text-lg font-bold text-slate-900">{patient.first_name} {patient.last_name}</h3>
-                  <p className="text-sm text-slate-500">Patient ID: {patient.id} • {tests.length} pending tests</p>
-                </div>
-                {savingProgress && savingProgress.patientId === patient.id ? (
-                  <div className="flex items-center gap-2 badge badge-blue px-4 py-2 text-sm">
-                    {Icons.clock} Saving {savingProgress.current} of {savingProgress.total}...
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => handleBulkSave(patient.id, tests)}
-                    className="btn bg-emerald-600 text-white hover:bg-emerald-700 px-5 py-2"
-                  >
-                    Save All Results
-                  </button>
-                )}
-              </div>
-              <div className="p-6">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="text-xs uppercase tracking-wider text-slate-400 border-b border-slate-100">
-                      <th className="pb-3 font-semibold w-1/3">Test Name</th>
-                      <th className="pb-3 font-semibold">Result Value</th>
-                      <th className="pb-3 font-semibold">Unit</th>
-                      <th className="pb-3 font-semibold">Ref Range</th>
-                      {isAdmin && <th className="pb-3 font-semibold text-right">Actions</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {tests.map(t => {
-                      const vals = bulkLabValues[t.lab_result.id] || { result_value: '', unit: '', reference_range: '' }
-                      const catItem = labCatalog?.find(c => c.id === t.lab_result.catalog_id)
-                      const unit = catItem?.unit || '-'
-                      const refRange = catItem && catItem.min_value !== null && catItem.max_value !== null
-                        ? `${catItem.min_value} - ${catItem.max_value}`
-                        : '-'
-
-                      return (
-                        <tr key={t.lab_result.id} className="group">
-                          <td className="py-4">
-                            <span className="badge badge-blue px-2.5 py-1">
-                              {t.lab_result.test_name}
-                            </span>
-                            <p className="text-[10px] text-slate-400 mt-1 uppercase tracking-wider">
-                              Ordered: {new Date(t.lab_result.ordered_date).toLocaleDateString('en-GB')}
-                            </p>
-                          </td>
-                          <td className="py-4 pr-4">
-                            <input
-                              placeholder="e.g. 15.5"
-                              className="w-full border border-border rounded-md px-3 py-2 text-sm focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
-                              value={vals.result_value}
-                              onChange={e => setBulkLabValues({...bulkLabValues, [t.lab_result.id]: {...vals, result_value: e.target.value}})}
-                            />
-                          </td>
-                          <td className="py-4 pr-4 text-sm text-slate-700 font-medium">
-                            {unit}
-                          </td>
-                          <td className="py-4 text-sm text-slate-700 font-medium">
-                            {refRange}
-                          </td>
-                          {isAdmin && (
-                            <td className="py-4 text-right">
-                              <button
-                                onClick={() => {
-                                  if (window.confirm('Are you sure you want to delete this ordered test?')) {
-                                    deleteLab.mutate(t.lab_result.id)
-                                  }
-                                }}
-                                className="text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 p-2 rounded-lg transition-colors"
-                                title="Delete Test"
-                              >
-                                {Icons.trash}
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ))}
-
-          {groupedPending.length === 0 && (
-            <div className="card p-12 text-center text-slate-500 shadow-sm">
-              <div className="flex justify-center mb-3 opacity-30">{Icons.flask}</div>
-              No pending lab orders found across any patients.
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'reports' && (
-        <div className="space-y-6">
-          <div className="card p-6 shadow-sm print:hidden">
-            <div className="flex gap-4 mb-4 relative">
-              <div className="flex-1">
-                <input
-                  type="text"
-                  placeholder="Search patient to view reports..."
-                  value={reportSearchQuery}
-                  onChange={e => setReportSearchQuery(e.target.value)}
-                  className={inputCls}
-                />
-                {reportSearchQuery.length > 0 && reportPatients && reportPatients.length > 0 && !selectedReportPatientId && (
-                  <div className="absolute z-10 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-60 overflow-y-auto">
-                    {reportPatients.slice(0, 10).map(p => (
-                      <button
-                        key={p.id}
-                        onClick={() => {
-                          setSelectedReportPatientId(p.id)
-                          setReportSearchQuery('')
-                        }}
-                        className="w-full text-left px-4 py-2 hover:bg-slate-50 border-b border-slate-100 last:border-0 text-sm"
-                      >
-                        <span className="font-medium text-slate-800">{p.first_name} {p.last_name}</span>
-                        <span className="ml-2 text-xs text-slate-400">ID: {p.id}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="w-48 shrink-0">
-                <input
-                  type="date"
-                  value={reportDate}
-                  onChange={e => setReportDate(e.target.value)}
-                  className={inputCls}
-                  disabled={!!selectedReportPatientId}
-                />
-              </div>
-            </div>
-            {selectedReportPatientId && (
-              <p className="text-sm text-primary-600 font-medium">
-                Viewing reports for Patient ID: {selectedReportPatientId}
-                <button onClick={() => setSelectedReportPatientId(null)} className="ml-3 text-slate-400 hover:text-slate-600 underline">Change Patient</button>
-              </p>
-            )}
-          </div>
-
-          {(selectedReportPatientId || reportDate) && completedReports.length > 0 && (
-            <div className="space-y-8">
-              {Object.values(
-                completedReports.reduce((acc, curr) => {
-                  const pId = curr.patient_id || curr.patient?.id
-                  if (!pId) return acc
-                  if (!acc[pId]) {
-                    const patientInfo = curr.patient || reportPatients?.find(p => p.id === pId) || { id: pId, first_name: 'Unknown', last_name: 'Patient' }
-                    acc[pId] = {
-                      patient: patientInfo,
-                      dates: {}
-                    }
-                  }
-
-                  const dateStr = new Date(curr.result_date || curr.ordered_date).toLocaleDateString('en-GB')
-                  if (!acc[pId].dates[dateStr]) acc[pId].dates[dateStr] = []
-                  acc[pId].dates[dateStr].push(curr)
-
-                  return acc
-                }, {} as Record<number, { patient: any, dates: Record<string, LabResult[]> }>)
-              ).map(({ patient, dates }) => (
-                <div
-                  key={patient.id}
-                  className={`card p-8
-                    ${printingPatientId && printingPatientId !== patient.id ? 'print:hidden' : 'print:block'}
-                    ${printingPatientId === patient.id ? 'print-area' : ''}
-                    print:border-none print:shadow-none print:p-0 print:rounded-none`}
-                >
-                  {/* ── Print-only: Clinic Letterhead ── */}
-                  <div className="hidden print:block mb-6 border-b-2 border-slate-800 pb-4">
-                    <div className="flex items-start">
-                      <div className="shrink-0 mr-5">
-                        <img src={clinic?.logo_path ? `/api/${clinic.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="Logo" className="w-20 h-20 object-contain" />
-                      </div>
-                      <div className="flex-1 text-center">
-                        <h1 className="text-2xl font-bold uppercase tracking-wide text-slate-900">{clinic?.name || 'Laboratory'}</h1>
-                        {clinic?.address && <p className="text-sm text-slate-600 mt-1">{clinic.address}</p>}
-                      </div>
-                      <div className="w-20 shrink-0" />
-                    </div>
-                  </div>
-
-                  {/* ── Print-only: "Laboratory Report" title ── */}
-                  <div className="hidden print:block text-center mb-4">
-                    <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">Laboratory Report</h2>
-                  </div>
-
-                  {/* ── Patient Info Bar (visible on screen + print) ── */}
-                  <div className="flex justify-between w-full bg-slate-50 p-5 rounded-lg border border-border mb-6 print:border-slate-200">
-                    <div className="text-left">
-                      <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold mb-1">Patient Details</p>
-                      <p className="font-bold text-slate-900 text-lg">{patient.first_name} {patient.last_name}</p>
-                      <p className="text-slate-600 text-sm font-medium">ID: {patient.id}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold mb-1">Date</p>
-                      <p className="text-slate-900 text-lg font-bold">
-                        {!selectedReportPatientId ? new Date(reportDate).toLocaleDateString('en-GB') : Object.keys(dates)[0]}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* ── Lab Results Table ── */}
-                  {Object.entries(dates)
-                    .sort(([dateA], [dateB]) => new Date(dateB).getTime() - new Date(dateA).getTime())
-                    .map(([dateStr, dateResults]) => (
-                      <div key={dateStr} className="mb-6">
-                        {selectedReportPatientId && (
-                          <h3 className="text-lg font-bold text-slate-800 mb-3 border-b-2 border-slate-100 pb-2">Results on {dateStr}</h3>
-                        )}
-                        <table className="w-full text-left border-collapse">
-                          <thead>
-                            <tr className="border-b-2 border-slate-300 text-xs text-slate-500 uppercase tracking-wider">
-                              <th className="py-3 px-2 font-semibold">Test Name</th>
-                              <th className="py-3 px-2 font-semibold">Result</th>
-                              <th className="py-3 px-2 font-semibold">Reference Range</th>
-                              <th className="py-3 px-2 font-semibold">Unit</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {dateResults.map(r => {
-                                const outOfRange = isOutOfRange(r.result_value, r.reference_range)
-                                return (
-                                  <tr key={r.id} className={`border-b border-slate-100 ${outOfRange ? 'bg-red-50/60 print:bg-red-50' : ''}`}>
-                                    <td className="py-3 px-2 text-sm text-slate-800 font-semibold">{r.test_name}</td>
-                                    <td className={`py-3 px-2 text-sm ${outOfRange ? 'font-bold text-red-600' : 'text-slate-600'}`}>
-                                      {r.result_value} {outOfRange && <span className="text-red-500">*</span>}
-                                    </td>
-                                    <td className="py-3 px-2 text-sm text-slate-500">{r.reference_range}</td>
-                                    <td className="py-3 px-2 text-sm text-slate-500">{r.unit}</td>
-                                  </tr>
-                                )
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    ))}
-
-                  {/* ── Print-only: Footer with Contact Details ── */}
-                  <div className="hidden print:block mt-12 pt-4 border-t border-slate-300 text-center text-[10px] text-slate-400 space-x-3">
-                    {clinic?.phone && <span>Phone: {clinic.phone}</span>}
-                    {clinic?.whatsapp && <span>WhatsApp: {clinic.whatsapp}</span>}
-                    {clinic?.support_email && <span>Email: {clinic.support_email}</span>}
-                    {clinic?.website && <span>Website: {clinic.website}</span>}
-                  </div>
-
-                  {/* ── Screen-only: Print Button ── */}
-                  <div className="mt-4 text-right print:hidden">
-                    <button onClick={() => handlePrintPatient(patient.id)} className="btn btn-primary px-5 py-2 inline-flex items-center gap-2 text-sm">
-                      Print Report
+    <>
+      <div className="flex flex-wrap items-end gap-3 px-5 py-4 max-md:px-4 print:hidden">
+        {patient ? <p className="chip">{patientName(patient)}<button type="button" className="x-btn" aria-label={`Stop showing only ${patientName(patient)}`} onClick={() => setPatient(null)}>{Icons.x}</button></p> : <>
+          <Field label="Results from" className="max-md:w-full"><input type="date" className="input md:w-44" value={date} onChange={event => setDate(event.target.value)} /></Field>
+          <div className="relative min-w-0 flex-1 md:max-w-sm">
+            <SearchBox value={search} onChange={setSearch} label="Or all results of one patient" placeholder="Or all results of one patient" />
+            {isSearching && (
+              <div className="menu inset-x-0 top-full mt-1 max-h-72 overflow-y-auto">
+                {search !== settledSearch || patients.isPending ? <Loading rows={2} label="Looking for patients…" className="px-2.5 py-2" />
+                  : !patients.data ? <LoadError what="the patients" onRetry={() => void patients.refetch()} className="mx-0 mb-0" />
+                  : patients.data.length === 0 ? <p className="px-2.5 py-2 text-mute">No patient matches.</p>
+                  : patients.data.slice(0, 10).map(item => (
+                    <button key={item.id} type="button" className="menu-item" onClick={() => { setPatient(item); setSearch('') }}>
+                      <span className="min-w-0"><span className="block truncate font-medium">{patientName(item)}</span><span className="block truncate text-sm text-mute">{patientFacts(item)}</span></span>
                     </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        </>}
+      </div>
+
+      {!patient && !date ? <Empty title="Choose a date or a patient" className="print:hidden" />
+        : source.isPending ? <Loading rows={5} label="Loading the results…" className="print:hidden" />
+        : !source.data ? <LoadError what="the results" onRetry={() => void source.refetch()} className="print:hidden" />
+        : <>
+          {source.isError && <LoadError what="the latest results, so this list may be out of date" onRetry={() => void source.refetch()} className="print:hidden" />}
+          {!reports.length && <Empty className="print:hidden" title={patient ? 'No finished results for this patient' : `No finished results on ${fmtDate(date)}`} sub="Tests that still wait for a result are in the other tab." />}
+          {reports.map(report => (
+            <section key={report.id} aria-label={`Results of ${patientName(report.patient)}`} className={cn('border-t border-line pb-3 print:border-0 print:pb-0', printingId === report.id && 'print-area', printingId && printingId !== report.id && 'print:hidden')}>
+              <div className="mb-6 hidden border-b-2 border-ink pb-4 print:block">
+                <div className="flex items-start">
+                  <img src={clinic?.logo_path ? `/api/${clinic.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="Logo" className="mr-5 size-20 flex-none object-contain" />
+                  <div className="flex-1 text-center">
+                    <p className="text-2xl font-bold">{clinic?.name || 'Laboratory'}</p>
+                    {clinic?.address && <p className="mt-1 text-mute">{clinic.address}</p>}
                   </div>
+                  <div className="w-20 flex-none" />
+                </div>
+                <p className="mt-4 text-center text-lg font-bold">Laboratory report</p>
+              </div>
+
+              <header className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-1 max-md:px-4 print:px-0">
+                <div className="min-w-0">
+                  <h2 className="text-xl"><Link to={`/patients/${report.id}`} className="link link-ink !font-bold">{patientName(report.patient, `Patient ${report.id}`)}</Link></h2>
+                  <p className="text-mute">{patientFacts(report.patient)}</p>
+                </div>
+                <button type="button" className="btn print:hidden" onClick={() => print(report.id)} aria-label={`Print the report of ${patientName(report.patient)}`}>{Icons.print}Print report</button>
+              </header>
+
+              {[...report.days].sort(([a], [b]) => b.localeCompare(a)).map(([day, tests]) => (
+                <div key={day} className="pt-2 pb-2">
+                  <h3 className="px-5 max-md:px-4 print:px-0">Results from {fmtDate(day)}</h3>
+                  <table className="data-table print:[&_:is(th,td):first-child]:pl-0">
+                    <thead><tr><th className="w-2/5">Test</th><th>Result</th><th>Normal</th></tr></thead>
+                    <tbody>
+                      {tests.map(result => (
+                        <tr key={result.id} className="break-inside-avoid">
+                          <td>{result.test_name}</td>
+                          <td><span className="flex flex-wrap items-center gap-x-2.5"><span className="font-semibold tabular-nums">{result.result_value || <span className="font-normal text-mute">Not recorded</span>}{result.unit && <span className="font-normal text-mute"> {result.unit}</span>}</span><RangeFlag status={rangeStatus(result.result_value, result.reference_range)} /></span></td>
+                          <td className="text-mute tabular-nums">{result.reference_range || 'No range set'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ))}
-            </div>
-          )}
 
-          {(selectedReportPatientId || reportDate) && completedReports.length === 0 && (
-            <div className="text-center p-10 text-slate-500 print:hidden">
-              No completed reports found for {selectedReportPatientId ? 'this patient' : 'this date'}.
-            </div>
-          )}
-        </div>
-      )}
+              {contacts.length > 0 && <p className="mt-12 hidden border-t border-line-strong pt-4 text-center text-xs text-mute print:block">{contacts.join(', ')}</p>}
+            </section>
+          ))}
+        </>}
+    </>
+  )
+}
+
+export default function LabDashboardPage() {
+  const { data: me } = useMe()
+  const [params, setParams] = useSearchParams()
+  const [view, setView] = useState<View>('queue')
+  const queue = useLabQueue(undefined, { enabled: view === 'queue' })
+  const waiting = queue.data ? pendingOrders(queue.data).length : null
+
+  // The same permissions the API asks for.
+  const canWrite = can(me, 'manage_clinical')
+  const canOrder = canWrite && can(me, 'view_patients')
+  const isAdmin = me?.role?.name?.toLowerCase() === 'admin'
+  const isOrdering = params.get('action') === 'new'
+  const setOrdering = (on: boolean) => setParams(current => {
+    const next = new URLSearchParams(current)
+    if (on) next.set('action', 'new')
+    else next.delete('action')
+    return next
+  }, { replace: true })
+
+  return (
+    <div className={cn('page', view === 'queue' && 'md:flex md:h-full md:flex-col')}>
+      <div className="print:hidden">
+        <PageHead title="Labs" sub={waiting === null ? ' ' : waiting ? `${plural(waiting, 'test')} waiting for a result` : 'No tests are waiting for a result'}>
+          {canOrder && <button type="button" className="btn btn-primary" onClick={() => setOrdering(true)}>{Icons.plus}Order a test</button>}
+        </PageHead>
+      </div>
+      {isOrdering && me && !canOrder && <Notice tone="warn" role="alert" className="mb-4">You do not have permission to order tests.</Notice>}
+
+      <Sheet label="Lab tests" className={cn(view === 'queue' && 'md:flex md:min-h-[440px] md:flex-1 md:flex-col')}>
+        <Tabs kind="view" label="Lab lists" className="flex-none print:hidden" value={view} onChange={setView} items={[
+          { key: 'queue', label: 'Waiting for a result', count: waiting },
+          { key: 'results', label: 'Finished results' },
+        ]} />
+        <PendingResults isActive={view === 'queue'} queue={queue} canWrite={canWrite} isAdmin={isAdmin} />
+        <FinishedResults isActive={view === 'results'} />
+      </Sheet>
+
+      {isOrdering && canOrder && <OrderTests onClose={() => setOrdering(false)} />}
     </div>
   )
 }
