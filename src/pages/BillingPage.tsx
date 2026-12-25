@@ -1,471 +1,374 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { createPortal } from 'react-dom'
+import { toast } from 'react-toastify'
 import { useInvoices, useUpdateInvoiceStatus, useDeleteInvoice, useCreateInvoice, useUpdateInvoice } from '../hooks/useBilling'
 import { usePatients } from '../hooks/usePatients'
-import { useAppointments } from '../hooks/useAppointments'
-import { suggestBill } from '../api/billing'
+import { useClinic } from '../hooks/useSettings'
+import { useMe } from '../hooks/useUsers'
+import { ageSex, fmtDate, fmtDateTime, fmtMoney, patientName } from '../utils/format'
+import { cn } from '../utils/cn'
+import { can } from '../utils/workflow'
+import { keepPreviousData } from '@tanstack/react-query'
 import { Icons } from '../components/Icons'
-import { ItemAutocomplete } from '../components/ItemAutocomplete'
 import { InvoiceModal } from '../components/InvoiceModal'
 import { PaymentModal } from '../components/PaymentModal'
 import DailyBillSuggestions from '../components/DailyBillSuggestions'
-import type { Invoice, InvoiceInput, Patient } from '../types'
+import { Empty, Loading, LoadError, Modal, PageHead, SearchBox, Sheet, ShowMore, Tabs } from '../components/ui'
+import type { Clinic, Invoice, Patient } from '../types'
 
-const inputCls = 'w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white'
-const smallInputCls = 'border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white'
+/** Invoices drawn at a time. */
+const PAGE = 50
 
-interface ItemRow {
-  service_name: string
-  quantity: number | string
-  unit_price: number | string
+type StatusFilter = '' | 'Pending' | 'Paid' | 'Cancelled'
+
+const thisMonth = () => {
+  const now = new Date()
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  return { start: `${month}-01`, end: `${month}-${new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()}` }
 }
+const paidBy = (invoice: Invoice) => [invoice.payment_mode, invoice.transaction_id].filter(Boolean).join(', ')
 
-interface InvoiceFormState {
-  patient_id: string
-  appointment_id: string
-  items: ItemRow[]
-}
-
-const EMPTY_INVOICE: InvoiceFormState = {
-  patient_id: '',
-  appointment_id: '',
-  items: [{ service_name: '', quantity: 1, unit_price: '' }],
-}
-
-// ─── Patient initials avatar ──────────────────────────────────────────────────
-
-function PatientChip({ name }: { name: string }) {
-  const initials = name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)
-  const colors = [
-    'from-blue-500 to-blue-600',
-    'from-violet-500 to-violet-600',
-    'from-emerald-500 to-emerald-600',
-    'from-rose-500 to-rose-600',
-    'from-amber-500 to-amber-600',
-  ]
-  const color = colors[name.charCodeAt(0) % colors.length]
-  return (
-    <div className="flex items-center gap-2.5 min-w-0">
-      <div className={`w-7 h-7 rounded-lg bg-gradient-to-br ${color} flex items-center justify-center text-white text-[10px] font-bold shrink-0`}>
-        {initials}
-      </div>
-      <span className="text-sm text-slate-700 font-medium truncate">{name}</span>
-    </div>
-  )
-}
-
-// ─── Status badge (click-to-change overlay) ───────────────────────────────────
-
-const STATUS_STYLES: Record<string, string> = {
-  Pending: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
-  Paid: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
-  Cancelled: 'bg-red-50 text-red-600 ring-1 ring-red-200',
-}
-
-function StatusBadge({ status, onChange }: { status: string; onChange: (s: string) => void }) {
+function InvoiceStatus({ status }: { status: string }) {
   const { t } = useTranslation()
-  const cls = STATUS_STYLES[status] || 'bg-slate-100 text-slate-500'
-  return (
-    <div className="relative group w-fit">
-      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer select-none ${cls}`}>
-        {status}
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-2.5 h-2.5 opacity-50"><polyline points="6 9 12 15 18 9"/></svg>
-      </span>
-      <select
-        value={status}
-        onChange={e => onChange(e.target.value)}
-        className="absolute inset-0 opacity-0 cursor-pointer w-full"
-      >
-        <option value="Pending">{t('status.pending')}</option>
-        <option value="Paid">{t('status.paid')}</option>
-        <option value="Cancelled">{t('status.cancelled')}</option>
-      </select>
-    </div>
-  )
+  if (status === 'Paid') return <span className="status status-ok">{Icons.check}{t('status.paid')}</span>
+  if (status === 'Cancelled') return <span className="status text-mute">{Icons.minus}{t('status.cancelled')}</span>
+  return <span className="status">{Icons.ring}{status === 'Pending' ? t('status.pending') : status}</span>
 }
 
-// ─── Invoice row ──────────────────────────────────────────────────────────────
-
-function InvoiceRow({
-  inv, expanded, patientName, onToggle, onStatusChange, onEdit, onDelete,
-}: {
-  inv: Invoice
-  expanded: boolean
-  patientName: string
-  onToggle: () => void
-  onStatusChange: (s: string) => void
-  onEdit: () => void
-  onDelete: () => void
-}) {
+function InvoiceLines({ invoice }: { invoice: Invoice }) {
   const { t } = useTranslation()
   return (
-    <>
-      <tr
-        className="hover:bg-slate-50/60 transition-colors group cursor-pointer"
-        onClick={onToggle}
-      >
-        {/* Invoice # */}
-        <td className="px-4 py-3 pl-6">
-          <div className="flex items-center gap-2">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={`w-3.5 h-3.5 text-slate-400 transition-transform ${expanded ? 'rotate-180' : ''}`}><polyline points="6 9 12 15 18 9"/></svg>
-            <span className="text-sm font-bold text-slate-800">#{inv.id}</span>
-          </div>
-        </td>
-
-        {/* Patient */}
-        <td className="px-4 py-3">
-          <PatientChip name={patientName} />
-        </td>
-
-        {/* Amount */}
-        <td className="px-4 py-3">
-          <span className="text-sm font-semibold text-slate-800">₹{inv.amount.toFixed(2)}</span>
-        </td>
-
-        {/* Status */}
-        <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
-          <StatusBadge status={inv.status} onChange={onStatusChange} />
-        </td>
-
-        {/* Items count */}
-        <td className="px-4 py-3">
-          <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full font-medium">
-            {t('billing.itemCount', { count: inv.items?.length || 0 })}
-          </span>
-        </td>
-
-        {/* Actions */}
-        <td className="px-4 py-3 pr-6 text-right" onClick={e => e.stopPropagation()}>
-          <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-            {inv.status === 'Pending' && (
-              <button
-                onClick={onEdit}
-                className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200"
-                title="Edit invoice"
-              >
-                {Icons.edit} Edit
-              </button>
-            )}
-            <button
-              onClick={onDelete}
-              className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-              title={t('billing.deleteInvoice')}
-            >
-              {Icons.trash}
-            </button>
-          </div>
-        </td>
-      </tr>
-
-      {/* Expanded line items */}
-      {expanded && (
-        <tr>
-          <td colSpan={6} className="px-6 pb-3 pt-0">
-            <div className="ml-5 bg-slate-50 rounded-xl border border-slate-100 overflow-hidden">
-              {inv.items && inv.items.length > 0 ? (
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100">
-                      <th className="text-left px-4 py-2 font-semibold text-slate-400 uppercase tracking-wide">Service</th>
-                      <th className="text-center px-4 py-2 font-semibold text-slate-400 uppercase tracking-wide">Qty</th>
-                      <th className="text-right px-4 py-2 font-semibold text-slate-400 uppercase tracking-wide">Unit Price</th>
-                      <th className="text-right px-4 py-2 font-semibold text-slate-400 uppercase tracking-wide">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {inv.items.map(item => (
-                      <tr key={item.id}>
-                        <td className="px-4 py-2 font-medium text-slate-700">{item.service_name}</td>
-                        <td className="px-4 py-2 text-center text-slate-500">{item.quantity}</td>
-                        <td className="px-4 py-2 text-right text-slate-500">₹{item.unit_price.toFixed(2)}</td>
-                        <td className="px-4 py-2 text-right font-semibold text-slate-800">₹{(item.quantity * item.unit_price).toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-t border-slate-200 bg-slate-100/60">
-                      <td colSpan={3} className="px-4 py-2 text-right text-xs font-semibold text-slate-500 uppercase tracking-wide">Total</td>
-                      <td className="px-4 py-2 text-right text-sm font-bold text-slate-800">₹{inv.amount.toFixed(2)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              ) : (
-                <p className="px-4 py-3 text-xs text-slate-400 italic">No line items recorded.</p>
-              )}
-            </div>
-          </td>
+    <table className="w-full border-collapse tabular-nums [&_td]:border-t [&_td]:border-line [&_td]:py-2 [&_th]:py-2 [&_th]:font-medium">
+      <thead>
+        <tr className="text-left text-sm text-mute">
+          <th>{t('billing.service')}</th>
+          <th className="w-12 text-right">{t('billing.qty')}</th>
+          <th className="w-24 text-right">{t('billing.unitPrice')}</th>
+          <th className="w-24 text-right">{t('billing.colAmount')}</th>
         </tr>
-      )}
-    </>
+      </thead>
+      <tbody>
+        {invoice.items?.length ? invoice.items.map(item => (
+          <tr key={item.id}>
+            <td>{item.service_name}</td>
+            <td className="text-right">{item.quantity}</td>
+            <td className="text-right">{fmtMoney(item.unit_price)}</td>
+            <td className="text-right">{fmtMoney(item.quantity * item.unit_price)}</td>
+          </tr>
+        )) : <tr><td colSpan={4} className="text-mute">No line items recorded.</td></tr>}
+      </tbody>
+      <tfoot>
+        <tr className="text-lg font-semibold">
+          <td colSpan={3}>{t('common.total')}</td>
+          <td className="text-right">{fmtMoney(invoice.amount)}</td>
+        </tr>
+      </tfoot>
+    </table>
   )
 }
 
-// ─── Main page ────────────────────────────────────────────────────────────────
+/** On paper only. index.css hides the rest of the page while this is in the document. */
+function PrintedInvoice({ invoice, patient, name, clinic, onDone }: { invoice: Invoice; patient?: Patient; name: string; clinic?: Clinic; onDone: () => void }) {
+  const paper = useRef<HTMLDivElement>(null)
+  const done = useRef(onDone)
+  const [printedAt] = useState(() => new Date())
+  useEffect(() => { done.current = onDone })
 
-// ─── Main page ────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    let active = true
+    const finish = () => done.current()
+    window.addEventListener('afterprint', finish, { once: true })
+    const images = [...(paper.current?.querySelectorAll('img') ?? [])]
+    void Promise.allSettled(images.map(image => image.decode())).then(() => { if (active) window.print() })
+    return () => { active = false; window.removeEventListener('afterprint', finish) }
+  }, [])
+
+  return createPortal(
+    <div ref={paper} className="visit-print-document hidden bg-sheet text-ink print:block">
+      <header className="flex items-start gap-5 border-b-2 border-ink pb-4">
+        {clinic?.logo_path && <img src={`/api/${clinic.logo_path.replace(/\\/g, '/')}`} alt="" className="size-16 object-contain" onError={event => { event.currentTarget.style.display = 'none' }} />}
+        <div className="min-w-0 flex-1">
+          {clinic?.name && <h1>{clinic.name}</h1>}
+          {clinic?.address && <p>{clinic.address}</p>}
+          <p>{[clinic?.phone && `Phone ${clinic.phone}`, clinic?.support_email].filter(Boolean).join(', ')}</p>
+        </div>
+      </header>
+      <div className="flex justify-between gap-8 py-5">
+        <div>
+          <p className="text-lg font-semibold">{name}</p>
+          {patient && <p>{[ageSex(patient), patient.opd_number && `OPD number ${patient.opd_number}`].filter(Boolean).join(', ')}</p>}
+          {patient?.contact_number && <p>Phone {patient.contact_number}</p>}
+        </div>
+        <div className="text-right">
+          <h2 className="text-xl">Invoice {invoice.id}</h2>
+          {invoice.created_at && <p>Date {fmtDate(invoice.created_at)}</p>}
+          <p>Printed {fmtDateTime(printedAt)}</p>
+        </div>
+      </div>
+      <InvoiceLines invoice={invoice} />
+      <p className="mt-5 font-semibold">{invoice.status === 'Paid' ? `Paid by ${paidBy(invoice)}` : invoice.status === 'Cancelled' ? 'This invoice is cancelled.' : 'Not paid yet'}</p>
+    </div>,
+    document.body
+  )
+}
 
 export default function BillingPage() {
   const { t } = useTranslation()
-  const [filterStatus, setFilterStatus] = useState('')
-  const [expandedId, setExpandedId] = useState<number | null>(null)
-  const [confirmDelete, setConfirmDelete] = useState<Invoice | null>(null)
-  const [showCreate, setShowCreate] = useState(false)
-  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null)
-  const [payingInvoice, setPayingInvoice] = useState<number | null>(null)
+  const { data: me } = useMe()
+  const mayBill = can(me, 'manage_billing')
   const [searchParams, setSearchParams] = useSearchParams()
+  const [filterStatus, setFilterStatus] = useState<StatusFilter>('Pending')
+  const [search, setSearch] = useState('')
+  const [startDate, setStartDate] = useState(() => thisMonth().start)
+  const [endDate, setEndDate] = useState(() => thisMonth().end)
+  /** The invoice beside the page. A new one is shown from the save answer until the list has it. */
+  const [opened, setOpened] = useState<{ id: number; saved?: Invoice } | null>(null)
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null)
+  const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<Invoice | null>(null)
+  const [printing, setPrinting] = useState<{ invoice: Invoice; run: number } | null>(null)
 
-  useEffect(() => {
-    if (searchParams.get('new') === 'true') {
-      setShowCreate(true)
-      const nextParams = new URLSearchParams(searchParams)
-      nextParams.delete('new')
-      setSearchParams(nextParams, { replace: true })
-    }
-  }, [searchParams, setSearchParams])
-
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, '0')
-  const lastDay = new Date(y, now.getMonth() + 1, 0).getDate()
-  const [startDate, setStartDate] = useState(`${y}-${m}-01`)
-  const [endDate, setEndDate] = useState(`${y}-${m}-${lastDay}`)
+  const [shown, setShown] = useState(PAGE)
 
   const formattedStart = startDate ? `${startDate}T00:00:00` : undefined
   const formattedEnd = endDate ? `${endDate}T23:59:59` : undefined
-  const { data: invoices, isLoading } = useInvoices(undefined, formattedStart, formattedEnd)
-  const { data: patients } = usePatients()
+  // Other dates: the invoices on the screen stay, faded, until the new ones are there.
+  const { data: invoices, isLoading: invoicesLoading, isPlaceholderData: isUpdating, isError, refetch } = useInvoices(undefined, formattedStart, formattedEnd, { placeholderData: keepPreviousData })
+  const { data: patients, isPending: namesLoading, isError: patientsFailed, refetch: refetchPatients } = usePatients()
+  // An invoice only has the patient's number. Wait for the names instead of showing "Patient 34" first.
+  const isLoading = invoicesLoading || (namesLoading && !patientsFailed)
+  const clinic = useClinic()
   const updateStatus = useUpdateInvoiceStatus()
   const remove = useDeleteInvoice()
   const create = useCreateInvoice()
   const update = useUpdateInvoice()
 
-  const patientMap: Record<number, string> =
-    patients?.reduce((acc, p) => { acc[p.id] = `${p.first_name} ${p.last_name}`; return acc }, {} as Record<number, string>) ?? {}
-
-  const displayed = filterStatus ? invoices?.filter(i => i.status === filterStatus) : invoices
-
-  const totals = {
-    all: invoices?.length ?? 0,
-    Pending: invoices?.filter(i => i.status === 'Pending').length ?? 0,
-    Paid: invoices?.filter(i => i.status === 'Paid').length ?? 0,
-    Cancelled: invoices?.filter(i => i.status === 'Cancelled').length ?? 0,
+  // The address opens the form: /billing?new=true, with patient_id, appointment_id and auto_suggest for InvoiceModal.
+  const showCreate = searchParams.get('new') === 'true'
+  const openCreate = () => {
+    const next = new URLSearchParams(searchParams)
+    next.set('new', 'true')
+    setSearchParams(next, { replace: true })
   }
-  const totalRevenue = invoices?.filter(i => i.status === 'Paid').reduce((s, i) => s + (i.amount ?? 0), 0) ?? 0
-  const pendingAmount = invoices?.filter(i => i.status === 'Pending').reduce((s, i) => s + (i.amount ?? 0), 0) ?? 0
+  const closeForm = () => {
+    setEditingInvoice(null)
+    if (!showCreate) return
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['new', 'patient_id', 'appointment_id', 'auto_suggest']) next.delete(key)
+    setSearchParams(next, { replace: true })
+  }
 
-  const filterTabs: [string, string, number][] = [
-    ['', t('billing.filterAll'), totals.all],
-    ['Pending', t('status.pending'), totals.Pending],
-    ['Paid', t('status.paid'), totals.Paid],
-    ['Cancelled', t('status.cancelled'), totals.Cancelled],
-  ]
+  const patientMap = useMemo(() => new Map(patients?.map(patient => [patient.id, patient])), [patients])
+  const nameOf = (invoice: Invoice) => {
+    const patient = patientMap.get(invoice.patient_id)
+    return patient ? patientName(patient) : t('billing.patientNum', { id: invoice.patient_id })
+  }
+
+  const withStatus = (status: StatusFilter) => (invoices ?? []).filter(invoice => !status || invoice.status === status)
+  const sum = (status: StatusFilter) => withStatus(status).reduce((total, invoice) => total + (invoice.amount ?? 0), 0)
+  const wanted = search.trim().toLowerCase()
+  const displayed = withStatus(filterStatus)
+    .filter(invoice => {
+      const patient = patientMap.get(invoice.patient_id)
+      return !wanted || [invoice.id, nameOf(invoice), patient?.opd_number, patient?.contact_number].join(' ').toLowerCase().includes(wanted)
+    })
+    .sort((a, b) => b.id - a.id)
+
+  // Back to the first rows whenever other invoices are asked for.
+  const [shownFor, setShownFor] = useState('')
+  const asked = [startDate, endDate, wanted, filterStatus].join('|')
+  if (shownFor !== asked) { setShownFor(asked); setShown(PAGE) }
+
+  const period = startDate && endDate ? `from ${fmtDate(startDate)} to ${fmtDate(endDate)}` : startDate ? `since ${fmtDate(startDate)}` : endDate ? `up to ${fmtDate(endDate)}` : 'ever made'
+  const showAllDates = () => { setStartDate(''); setEndDate('') }
+  const showThisMonth = () => { const month = thisMonth(); setStartDate(month.start); setEndDate(month.end) }
+
+  const print = (invoice: Invoice) => {
+    if (clinic.isError) toast.warn('The clinic name and address could not be loaded, so they are missing on this print.')
+    setPrinting(last => ({ invoice, run: (last?.run ?? 0) + 1 }))
+  }
+  const keepOpenCopy = (saved: Invoice) => setOpened(last => last?.id === saved.id ? { id: saved.id, saved } : last)
+  const changeStatus = (invoice: Invoice, status: string) =>
+    updateStatus.mutate({ id: invoice.id, data: { status } }, { onSuccess: saved => { keepOpenCopy(saved); toast.success(status === 'Cancelled' ? 'Invoice cancelled' : 'Invoice set back to pending') } })
+
+  const live = opened ? invoices?.find(invoice => invoice.id === opened.id) ?? opened.saved : undefined
+  const livePatient = live && patientMap.get(live.patient_id)
 
   return (
-    <div className="min-h-full bg-slate-50">
-      {/* Page header */}
-      <div className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-bold text-slate-900">{t('billing.title')}</h1>
-          <p className="text-xs text-slate-400 mt-0.5">{t('billing.totalInvoices', { count: totals.all })}</p>
-        </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-xl transition-colors shadow-sm shadow-blue-200"
-        >
-          {Icons.plus} {t('billing.createInvoice')}
-        </button>
-      </div>
+    <div className="page">
+      <PageHead title={t('billing.title')}>
+        {mayBill && <button type="button" onClick={openCreate} className="btn btn-primary">{Icons.billing}{t('billing.createInvoice')}</button>}
+      </PageHead>
 
-      <div className="px-6 py-4 space-y-4">
-        <DailyBillSuggestions onViewInvoice={id => { setExpandedId(id); setFilterStatus(''); setStartDate(''); setEndDate('') }} />
-        {/* KPI cards */}
-        <div className="grid grid-cols-4 gap-3">
-          {[
-            { label: t('billing.filterAll'), value: totals.all, sub: 'invoices this period', cls: 'text-slate-800', bg: 'bg-white', border: 'border-slate-200' },
-            { label: t('billing.collectedRevenue'), value: `₹${totalRevenue.toFixed(0)}`, sub: t('billing.paidInvoices', { count: totals.Paid }), cls: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-100' },
-            { label: t('billing.outstanding'), value: `₹${pendingAmount.toFixed(0)}`, sub: t('billing.pendingInvoices', { count: totals.Pending }), cls: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-100' },
-            { label: t('billing.cancelled'), value: totals.Cancelled, sub: t('billing.invoicesCancelled'), cls: 'text-slate-500', bg: 'bg-slate-50', border: 'border-slate-200' },
-          ].map(card => (
-            <div key={card.label} className={`${card.bg} border ${card.border} rounded-xl px-4 py-3 shadow-sm`}>
-              <p className="text-xs font-medium text-slate-500">{card.label}</p>
-              <p className={`text-xl font-bold mt-1 ${card.cls}`}>{card.value}</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">{card.sub}</p>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
+        <Sheet label="Invoices">
+          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 px-5 pt-4 pb-3 max-md:px-4">
+            <dl className={cn('flex flex-wrap gap-x-10 gap-y-3', isUpdating && 'is-updating')} aria-busy={isUpdating}>
+              {([['Pending', t('billing.outstanding'), 'billing.pendingInvoices'], ['Paid', t('billing.collectedRevenue'), 'billing.paidInvoices']] as const).map(([status, label, countKey]) => (
+                <div key={status}>
+                  <dt className="text-sm text-mute">{label}</dt>
+                  <dd className="min-w-24 text-2xl font-semibold tabular-nums">{invoices ? fmtMoney(sum(status)) : '–'}</dd>
+                  <dd className="min-h-[1lh] text-sm text-mute">{invoices ? t(countKey, { count: withStatus(status).length }) : ' '}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="flex flex-wrap items-center gap-2 text-mute max-md:grid max-md:w-full max-md:grid-cols-2">
+              <input type="date" aria-label="Invoices from" value={startDate} onChange={event => setStartDate(event.target.value)} className="input !w-auto max-md:!w-full" />
+              <span className="max-md:hidden">to</span>
+              <input type="date" aria-label="Invoices up to" value={endDate} onChange={event => setEndDate(event.target.value)} className="input !w-auto max-md:!w-full" />
+              {startDate || endDate
+                ? <button type="button" onClick={showAllDates} className="btn btn-quiet max-md:justify-self-start max-md:!px-0">All dates</button>
+                : <button type="button" onClick={showThisMonth} className="btn btn-quiet max-md:justify-self-start max-md:!px-0">This month</button>}
             </div>
-          ))}
-        </div>
-
-        {/* Filter bar + date range */}
-        <div className="flex items-center justify-between gap-4">
-          {/* Status tabs */}
-          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-sm">
-            {filterTabs.map(([val, label, count]) => (
-              <button
-                key={val}
-                onClick={() => setFilterStatus(val)}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all ${
-                  filterStatus === val ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {label}
-                <span className={`text-xs px-1.5 py-0.5 rounded-md font-bold ${
-                  filterStatus === val ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-500'
-                }`}>
-                  {count}
-                </span>
-              </button>
-            ))}
           </div>
+          <SearchBox value={search} onChange={setSearch} label="Find an invoice by patient, OPD number, phone or invoice number" placeholder="Patient, OPD number, phone or invoice number" className="mx-5 mb-2 max-md:mx-4" />
+          <Tabs label="Show" value={filterStatus} onChange={setFilterStatus} items={[
+            { key: 'Pending', label: t('status.pending'), count: invoices ? withStatus('Pending').length : null },
+            { key: 'Paid', label: t('status.paid'), count: invoices ? withStatus('Paid').length : null },
+            { key: 'Cancelled', label: t('status.cancelled'), count: invoices ? withStatus('Cancelled').length : null },
+            { key: '', label: t('billing.filterAll'), count: invoices ? invoices.length : null },
+          ]} />
+          {patientsFailed && <LoadError what="patient names" onRetry={() => void refetchPatients()} className="mt-4 mb-1" />}
 
-          {/* Date range */}
-          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-4 h-4 text-slate-400 shrink-0">
-              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
-            </svg>
-            <input
-              type="date"
-              value={startDate}
-              onChange={e => setStartDate(e.target.value)}
-              className="text-sm text-slate-700 bg-transparent focus:outline-none w-32"
-            />
-            <span className="text-slate-300 text-sm">–</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={e => setEndDate(e.target.value)}
-              className="text-sm text-slate-700 bg-transparent focus:outline-none w-32"
-            />
-            {(startDate || endDate) && (
-              <button
-                onClick={() => { setStartDate(''); setEndDate('') }}
-                className="ml-1 p-0.5 text-slate-400 hover:text-slate-600 rounded transition-colors"
-                title="Clear dates"
-              >
-                {Icons.x}
-              </button>
+          {isError && invoices && <LoadError what="the newest invoices" onRetry={() => void refetch()} className="mt-4 mb-1" />}
+          {isLoading ? <Loading shape="table" rows={7} label="Loading invoices…" />
+            : !invoices ? <LoadError what="invoices" onRetry={() => void refetch()} className="mt-5" />
+            : invoices.length === 0 ? <Empty title={t('billing.noInvoices')} sub={startDate || endDate ? `There is no invoice ${period}.` : t('billing.noInvoicesSub')} action={(startDate || endDate) && <button type="button" onClick={showAllDates} className="btn">Show all dates</button>} />
+            : displayed.length === 0 ? (
+              !wanted && filterStatus === 'Pending'
+                ? <Empty title="Nothing left to collect" sub={`Every invoice ${period} is paid or cancelled.`} action={(startDate || endDate) && <button type="button" onClick={showAllDates} className="btn">Check all dates</button>} />
+                : <Empty title="No invoices match" action={wanted && filterStatus
+                  ? <button type="button" onClick={() => setFilterStatus('')} className="btn">Look in all invoices</button>
+                  : <button type="button" onClick={() => { setSearch(''); setFilterStatus('') }} className="btn">Show all invoices</button>} />
+            ) : (
+              <table className={cn('data-table is-cards', isUpdating && 'is-updating')} aria-busy={isUpdating}>
+                <thead>
+                  <tr><th>{t('billing.colInvoice')}</th><th>{t('billing.colPatient')}</th><th>{t('billing.colItems')}</th><th>{t('settings.colStatus')}</th><th className="num">{t('billing.colAmount')}</th><th><span className="sr-only">Actions</span></th></tr>
+                </thead>
+                <tbody>
+                  {displayed.slice(0, shown).map(invoice => {
+                    const name = nameOf(invoice)
+                    const patient = patientMap.get(invoice.patient_id)
+                    return (
+                      <tr key={invoice.id} className={cn(opened?.id === invoice.id && 'is-on', invoice.status === 'Cancelled' && 'text-mute')}>
+                        <td data-label="Invoice" className="tabular-nums max-md:row-start-2">{invoice.id}</td>
+                        <td>
+                          <button type="button" onClick={() => setOpened({ id: invoice.id })} className="link link-ink" aria-label={`Open invoice ${invoice.id} of ${name}`}>{name}</button>
+                          {patient?.opd_number && <span className="block text-sm text-mute">{patient.opd_number}</span>}
+                        </td>
+                        <td className="card-hide">
+                          <span className="block max-w-32 truncate lg:max-xl:max-w-64 2xl:max-w-72" title={invoice.items?.map(item => item.service_name).join(', ')}>{invoice.items?.[0]?.service_name ?? <span className="text-mute">No line items</span>}</span>
+                          {(invoice.items?.length ?? 0) > 1 && <span className="block text-sm text-mute">{t('billing.itemCount', { count: invoice.items?.length })}</span>}
+                        </td>
+                        <td>
+                          <InvoiceStatus status={invoice.status} />
+                          {invoice.status === 'Paid' && <span className="block text-sm text-mute">{invoice.payment_mode}</span>}
+                        </td>
+                        <td className="num card-hide font-semibold">{fmtMoney(invoice.amount)}</td>
+                        <td className="card-side">
+                          <span className="mb-1 block font-semibold tabular-nums md:hidden">{fmtMoney(invoice.amount)}</span>
+                          <span className="flex justify-end">
+                            {invoice.status === 'Pending'
+                              ? mayBill && <button type="button" onClick={() => { updateStatus.reset(); setPayingInvoice(invoice) }} className="btn btn-sm" aria-label={`Collect payment from ${name}, invoice ${invoice.id}`}>{Icons.rupee}Collect</button>
+                              : <button type="button" onClick={() => print(invoice)} className="btn btn-quiet btn-icon btn-sm" aria-label={`Print invoice ${invoice.id} of ${name}`} data-tip="Print">{Icons.print}</button>}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
             )}
-          </div>
-        </div>
+          {!isLoading && <ShowMore shown={shown} total={displayed.length} step={PAGE} onMore={() => setShown(shown + PAGE)} />}
+        </Sheet>
 
-        {/* Invoices table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {isLoading ? (
-            <div className="flex items-center justify-center py-16">
-              <svg className="animate-spin w-5 h-5 text-blue-500" viewBox="0 0 24 24" fill="none">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-              </svg>
-            </div>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 bg-slate-50">
-                  {[t('billing.colInvoice'), t('billing.colPatient'), t('billing.colAmount'), t('settings.colStatus'), t('billing.colItems'), ''].map((h, i) => (
-                    <th key={i} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide first:pl-6 last:pr-6">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50">
-                {displayed?.map(inv => (
-                  <InvoiceRow
-                    key={inv.id}
-                    inv={inv}
-                    expanded={expandedId === inv.id}
-                    patientName={patientMap[inv.patient_id] || t('billing.patientNum', { id: inv.patient_id })}
-                    onToggle={() => setExpandedId(expandedId === inv.id ? null : inv.id)}
-                    onStatusChange={status => {
-                      if (status === 'Paid') {
-                        setPayingInvoice(inv.id)
-                      } else {
-                        updateStatus.mutate({ id: inv.id, data: { status } })
-                      }
-                    }}
-                    onEdit={() => setEditingInvoice(inv)}
-                    onDelete={() => setConfirmDelete(inv)}
-                  />
-                ))}
-                {displayed?.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-14 text-center">
-                      <div className="flex flex-col items-center gap-2 text-slate-400">
-                        <div className="w-10 h-10 bg-slate-100 rounded-xl flex items-center justify-center text-slate-300">
-                          {Icons.billing}
-                        </div>
-                        <p className="text-sm font-medium text-slate-500">{t('billing.noInvoices')}</p>
-                        <p className="text-xs">{t('billing.noInvoicesSub')}</p>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-        </div>
+        <aside className="max-xl:order-first">
+          <DailyBillSuggestions
+            onCreated={invoice => setOpened({ id: invoice.id, saved: invoice })}
+            onViewInvoice={id => {
+              setOpened({ id })
+              // An older bill can be outside the dates on the page.
+              if (!invoices?.some(invoice => invoice.id === id)) showAllDates()
+            }} />
+        </aside>
       </div>
 
-      {/* Create / Edit modal */}
+      {opened && (
+        <Modal placement="side" size="md" title={`Invoice ${opened.id}`} onClose={() => setOpened(null)}
+          sub={live && [nameOf(live), ageSex(livePatient), livePatient?.opd_number].filter(Boolean).join(', ')}
+          footer={live && <>
+            <button type="button" onClick={() => print(live)} className="btn">{Icons.print}Print</button>
+            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => setEditingInvoice(live)} className="btn">{Icons.edit}{t('common.edit')}</button>}
+            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => { updateStatus.reset(); setPayingInvoice(live) }} className="btn btn-primary">{Icons.rupee}Collect payment</button>}
+          </>}>
+          {live ? <>
+            <p className="mb-3 flex flex-wrap items-center gap-x-3">
+              <InvoiceStatus status={live.status} />
+              {live.status === 'Paid' && <span className="text-mute">{paidBy(live)}</span>}
+              {live.created_at && <span className="text-mute">Made on {fmtDate(live.created_at)}</span>}
+            </p>
+            <InvoiceLines invoice={live} />
+            {clinic.isError && <LoadError what="the clinic name and address for printing" onRetry={() => void clinic.refetch()} className="mx-0 mt-4 mb-0" />}
+            <div className="mt-6 flex flex-wrap gap-2 border-t border-line pt-4">
+              {mayBill && live.status !== 'Pending' && <button type="button" onClick={() => changeStatus(live, 'Pending')} disabled={updateStatus.isPending} className="btn btn-sm">{Icons.undo}Set back to pending</button>}
+              {mayBill && live.status !== 'Cancelled' && <button type="button" onClick={() => changeStatus(live, 'Cancelled')} disabled={updateStatus.isPending} className="btn btn-sm">{Icons.ban}Cancel this invoice</button>}
+              {can(me, 'delete_billing') && <button type="button" onClick={() => setConfirmDelete(live)} className="btn btn-danger btn-sm">{Icons.trash}{t('billing.deleteInvoice')}</button>}
+            </div>
+          </> : isLoading ? <Loading rows={4} label="Loading the invoice…" className="px-0" />
+            : isError ? <LoadError what="this invoice" onRetry={() => void refetch()} className="mx-0" />
+            : <p className="text-mute">This invoice was not found. It may have been deleted.</p>}
+        </Modal>
+      )}
+
       {(showCreate || editingInvoice) && (
         <InvoiceModal
+          key={editingInvoice?.id ?? 'new'}
           patients={patients}
           invoice={editingInvoice || undefined}
-          onClose={() => { setShowCreate(false); setEditingInvoice(null) }}
+          onRetryPatients={patientsFailed ? () => void refetchPatients() : undefined}
+          onClose={closeForm}
           onSave={async data => {
             if (editingInvoice) {
-              await update.mutateAsync({ id: editingInvoice.id, data })
+              keepOpenCopy(await update.mutateAsync({ id: editingInvoice.id, data }))
+              toast.success('Invoice saved')
             } else {
-              await create.mutateAsync(data)
+              const saved = await create.mutateAsync(data)
+              toast.success('Bill created')
+              setOpened({ id: saved.id, saved })
             }
-            setShowCreate(false)
-            setEditingInvoice(null)
+            closeForm()
           }}
         />
       )}
 
-      {/* Delete confirm */}
-      {confirmDelete && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
-            <div className="w-10 h-10 bg-red-50 border border-red-100 rounded-xl flex items-center justify-center mb-4 text-red-500">
-              {Icons.trash}
-            </div>
-            <h3 className="text-base font-bold text-slate-900">{t('billing.deleteTitle')}</h3>
-            <p className="text-sm text-slate-500 mt-1 mb-5">
-              {t('billing.deleteConfirmPre')}{' '}
-              <span className="font-semibold text-slate-700">#{confirmDelete.id}</span>{' '}
-              {t('billing.deleteConfirmPost')}
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setConfirmDelete(null)}
-                className="flex-1 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                onClick={() => { remove.mutate(confirmDelete.id); setConfirmDelete(null) }}
-                className="flex-1 py-2.5 text-sm font-semibold text-white bg-red-500 hover:bg-red-600 rounded-xl transition-colors"
-              >
-                {t('common.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Payment Details Modal */}
       {payingInvoice && (
         <PaymentModal
-          invoiceId={payingInvoice}
+          invoiceId={payingInvoice.id}
+          amount={payingInvoice.amount}
+          patientName={nameOf(payingInvoice)}
           onClose={() => setPayingInvoice(null)}
-          onSave={(data) => {
-            updateStatus.mutate({ id: payingInvoice, data })
-            setPayingInvoice(null)
+          onSave={data => {
+            updateStatus.mutate({ id: payingInvoice.id, data }, {
+              onSuccess: paid => { setPayingInvoice(null); keepOpenCopy(paid); toast.success(<span>Payment saved. <button type="button" className="link" onClick={() => print(paid)}>Print receipt</button></span>) },
+            })
           }}
+          isSaving={updateStatus.isPending}
+          error={updateStatus.error}
         />
       )}
+
+      {confirmDelete && (
+        <Modal size="sm" title={t('billing.deleteTitle')} onClose={() => setConfirmDelete(null)} footer={<>
+          <button type="button" onClick={() => setConfirmDelete(null)} className="btn">{t('common.cancel')}</button>
+          <button type="button" onClick={() => { remove.mutate(confirmDelete.id, { onSuccess: () => { toast.success('Invoice deleted') } }); setConfirmDelete(null); setOpened(null) }} className="btn btn-danger">{Icons.trash}{t('common.delete')}</button>
+        </>}>
+          <p>{t('billing.deleteConfirmPre')} <strong className="font-semibold">#{confirmDelete.id}</strong> {t('billing.deleteConfirmPost')}</p>
+        </Modal>
+      )}
+
+      {printing && !clinic.isPending && <PrintedInvoice key={printing.run} invoice={printing.invoice} patient={patientMap.get(printing.invoice.patient_id)} name={nameOf(printing.invoice)} clinic={clinic.data} onDone={() => setPrinting(null)} />}
     </div>
   )
 }

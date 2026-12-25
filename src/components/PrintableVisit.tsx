@@ -1,236 +1,144 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Patient, VisitResponse, Clinic, User } from '../types'
 import api from '../api/axios'
+import { useVitalConfigs } from '../hooks/useVisits'
+import { ageOf, fmtDate, fmtTime, patientName, personName, plural, utc } from '../utils/format'
 
 interface Props {
   visit: VisitResponse
   patient: Patient
   clinic?: Clinic
   doctor?: User
-  type: 'prescription' | 'report' | null
-  onReady?: () => void
+  type: 'prescription' | 'report'
+  onAfterPrint: () => void
 }
 
-export function PrintableVisit({ visit, patient, clinic, doctor, type, onReady }: Props) {
-  const [signatureUrl, setSignatureUrl] = useState<string | null>(null)
+export function PrintableVisit({ visit, patient, clinic, doctor, type, onAfterPrint }: Props) {
+  const [signatureUrl, setSignatureUrl] = useState<string | null | undefined>()
+  const printDocument = useRef<HTMLDivElement>(null)
+  const { data: configs } = useVitalConfigs()
+  const finishPrint = useRef(onAfterPrint)
+  useEffect(() => { finishPrint.current = onAfterPrint }, [onAfterPrint])
 
   useEffect(() => {
-    let objectUrl: string | null = null;
+    let active = true
+    let objectUrl: string | null = null
     if (doctor?.id && doctor?.signature_path) {
       api.get(`/users/${doctor.id}/signature/image`, { responseType: 'blob' })
         .then(res => {
+          if (!active) return
           objectUrl = URL.createObjectURL(res.data)
           setSignatureUrl(objectUrl)
-          setTimeout(() => onReady?.(), 100)
         })
-        .catch(err => {
-          console.error('Failed to load signature:', err)
-          setTimeout(() => onReady?.(), 100)
-        })
+        .catch(() => { if (active) setSignatureUrl(null) })
     } else {
-      setTimeout(() => onReady?.(), 100)
+      setSignatureUrl(null)
     }
     return () => {
+      active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [doctor?.id, doctor?.signature_path])
 
-  if (!type) return null
+  useEffect(() => {
+    if (signatureUrl === undefined || !printDocument.current) return
+    let active = true
+    const images = [...printDocument.current.querySelectorAll('img')]
+    const afterPrint = () => finishPrint.current()
+    window.addEventListener('afterprint', afterPrint, { once: true })
+    void Promise.allSettled(images.map(image => image.decode())).then(() => {
+      if (active) window.print()
+    })
+    return () => {
+      active = false
+      window.removeEventListener('afterprint', afterPrint)
+    }
+  }, [signatureUrl])
 
-  const dt = new Date(visit.encounter.encounter_date)
-  const prescriptionItems = visit.prescriptions?.flatMap((p) => p.items || []) || []
-  const c = clinic as any
+  const { encounter } = visit
+  const medicines = visit.prescriptions?.flatMap(item => item.items || []) || []
+  const facts = [ageOf(patient.dob) !== null ? plural(ageOf(patient.dob)!, 'year') : null, patient.gender, patient.blood_group && `Blood group ${patient.blood_group}`]
+  // Patients are told a day, even when the doctor chose "in 90 days".
+  const followup = (() => {
+    if (encounter.followup_date) return encounter.followup_date
+    if (!encounter.followup_days && !encounter.followup_months) return null
+    const day = new Date(utc(encounter.encounter_date))
+    if (encounter.followup_days) day.setDate(day.getDate() + Number(encounter.followup_days))
+    else day.setMonth(day.getMonth() + Number(encounter.followup_months))
+    return day
+  })()
+  const contact = [clinic?.phone && `Phone ${clinic.phone}`, clinic?.whatsapp && `WhatsApp ${clinic.whatsapp}`, clinic?.support_email, clinic?.website].filter(Boolean)
 
-  return (
-    <div className="print-area hidden print:block bg-white text-slate-900 w-full min-h-screen px-4 py-4">
-
-      {/* ───── Clinic Letterhead ───── */}
-      <div className="flex items-start border-b-2 border-slate-800 pb-5 mb-6">
-        <div className="shrink-0 mr-5">
-          <img src={c?.logo_path ? `/api/${c.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="Logo" className="w-20 h-20 object-contain" />
+  return createPortal(
+    <div ref={printDocument} className="visit-print-document hidden print:block">
+      <header className="flex break-inside-avoid items-center gap-5 border-b-2 border-ink pb-4">
+        <img src={clinic?.logo_path ? `/api/${clinic.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="" className="size-16 object-contain" />
+        <div className="min-w-0 flex-1">
+          <p className="text-2xl font-bold">{clinic?.name || 'Clinic'}</p>
+          {clinic?.address && <p className="text-mute">{clinic.address}</p>}
         </div>
-        <div className="flex-1 text-center">
-          <h1 className="text-2xl font-bold uppercase tracking-wide text-slate-900">{c?.name || 'Clinic'}</h1>
-          {c?.address && <p className="text-sm text-slate-600 mt-1">{c.address}</p>}
-          {(c?.phone || c?.support_email) && (
-            <p className="text-xs text-slate-500 mt-1">
-              {[
-                c?.phone ? `Phone: ${c.phone}` : null,
-                c?.support_email ? `Email: ${c.support_email}` : null,
-              ].filter(Boolean).join('  |  ')}
-            </p>
-          )}
-        </div>
-        {/* spacer to balance logo on left */}
-        <div className="w-20 shrink-0" />
+        <div className="text-right"><p className="text-lg font-semibold">{type === 'report' ? 'Visit report' : 'Prescription'}</p><p className="text-mute">{fmtDate(utc(encounter.encounter_date))}, {fmtTime(utc(encounter.encounter_date))}</p></div>
+      </header>
+
+      <div className="flex break-inside-avoid items-baseline justify-between gap-6 border-b border-line-strong py-3">
+        <div><p className="text-lg font-bold">{patientName(patient)}</p><p className="text-mute">{facts.filter(Boolean).join(', ')}</p></div>
+        {patient.opd_number && <p className="font-semibold">{patient.opd_number}</p>}
       </div>
 
-      {/* ───── Patient Info Bar ───── */}
-      <div className="grid grid-cols-2 gap-4 mb-8 bg-slate-50 p-4 rounded-lg border border-slate-200">
-        <div>
-          <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest mb-1">Patient</p>
-          <p className="font-bold text-lg text-slate-800">{patient.first_name} {patient.last_name}</p>
-          <p className="text-sm text-slate-600 mt-0.5">
-            {[
-              patient.gender,
-              patient.dob ? `${new Date().getFullYear() - new Date(patient.dob).getFullYear()} yrs` : null,
-              patient.blood_group
-            ].filter(Boolean).join(' • ')}
-          </p>
-          {patient.opd_number && <p className="text-xs font-mono text-slate-500 mt-1">OPD: {patient.opd_number}</p>}
-        </div>
-        <div className="text-right">
-          <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest mb-1">Visit Date</p>
-          <p className="font-bold text-lg text-slate-800">{dt.toLocaleDateString('en-GB')}</p>
-          <p className="text-sm text-slate-500 mt-0.5">{dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</p>
-        </div>
-      </div>
-
-      {/* ═══════════════════════════════════════════
-          MEDICAL REPORT LAYOUT
-      ═══════════════════════════════════════════ */}
       {type === 'report' && (
-        <div className="space-y-6">
-          <h2 className="text-lg font-bold text-slate-900 border-b border-slate-200 pb-2 uppercase tracking-wide">Medical Report</h2>
-
-          {visit.vitals && visit.vitals.length > 0 && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Vitals</h3>
-              <div className="grid grid-cols-4 gap-3">
-                {visit.vitals.map((v: any, i: number) => (
-                  <div key={i} className="border border-slate-200 rounded-lg p-3 bg-white">
-                    <p className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">{v.name || `Vital ${v.vital_config_id}`}</p>
-                    <p className="font-bold text-lg text-slate-800 mt-1">{v.value} <span className="text-xs text-slate-400 font-normal">{v.unit || ''}</span></p>
-                  </div>
-                ))}
-              </div>
-            </div>
+        <div className="space-y-4 pt-4">
+          {visit.vitals?.length > 0 && (
+            <Part title="Vitals"><dl className="flex flex-wrap gap-x-8 gap-y-2">{(visit.vitals as (typeof visit.vitals[number] & { name?: string; unit?: string })[]).map((vital, index) => (
+              <div key={index}><dt className="text-sm text-mute">{vital.name || configs?.find(item => item.id === vital.vital_config_id)?.name || 'Reading'}</dt><dd className="text-lg font-semibold tabular-nums">{vital.value} <span className="text-sm font-normal text-mute">{vital.unit}</span></dd></div>
+            ))}</dl></Part>
           )}
-
-          {visit.complaints && visit.complaints.length > 0 && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Chief Complaints</h3>
-              <ul className="list-disc pl-5 space-y-1">
-                {visit.complaints.map((c, i) => (
-                  <li key={i} className="text-slate-800">{c.complaint} <span className="text-slate-500">{c.duration ? `(${c.duration})` : ''}</span></li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {visit.diagnoses && visit.diagnoses.length > 0 && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Diagnosis</h3>
-              <ul className="list-disc pl-5 space-y-1">
-                {visit.diagnoses.map((d: any, i: number) => (
-                  <li key={i} className="text-slate-800 font-medium">{d.diagnosis} <span className="text-slate-500 font-normal">{d.type ? `[${d.type}]` : ''}</span></li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {visit.encounter.quick_notes && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Clinical Notes</h3>
-              <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">{visit.encounter.quick_notes}</p>
-            </div>
-          )}
-
-          {visit.encounter.advice && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Advice</h3>
-              <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">{visit.encounter.advice}</p>
-            </div>
-          )}
-
-          {visit.encounter.followup_date && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Next Followup</h3>
-              <p className="font-bold text-slate-800">{new Date(visit.encounter.followup_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-            </div>
-          )}
+          {visit.complaints?.length > 0 && <Part title="Complaints"><ul className="list-disc pl-5">{visit.complaints.map((item, index) => <li key={index}>{item.complaint}{item.duration && `, ${item.duration}`}</li>)}</ul></Part>}
+          {visit.diagnoses?.length > 0 && <Part title="Diagnosis"><ul className="list-disc pl-5">{visit.diagnoses.map((item, index) => <li key={index} className="font-medium">{item.diagnosis}</li>)}</ul></Part>}
+          {encounter.quick_notes && <Part title="Clinical notes"><p className="whitespace-pre-wrap">{encounter.quick_notes}</p></Part>}
         </div>
       )}
 
-      {/* ═══════════════════════════════════════════
-          PRESCRIPTION LAYOUT
-      ═══════════════════════════════════════════ */}
-      {type === 'prescription' && (
-        <div>
-          <div className="flex items-baseline gap-4 mb-6">
-            <span className="text-5xl font-serif text-slate-300 italic leading-none">Rx</span>
-            <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">Prescription</h2>
-          </div>
-
-          {prescriptionItems.length > 0 ? (
-            <table className="w-full text-sm text-left border-collapse">
-              <thead>
-                <tr className="border-b-2 border-slate-300">
-                  <th className="py-3 px-4 font-bold text-slate-700 uppercase tracking-wider text-xs w-8">#</th>
-                  <th className="py-3 px-4 font-bold text-slate-700 uppercase tracking-wider text-xs">Medicine</th>
-                  <th className="py-3 px-4 font-bold text-slate-700 uppercase tracking-wider text-xs">Dosage (M-A-E-N)</th>
-                  <th className="py-3 px-4 font-bold text-slate-700 uppercase tracking-wider text-xs">When</th>
-                  <th className="py-3 px-4 font-bold text-slate-700 uppercase tracking-wider text-xs">Notes</th>
-                </tr>
-              </thead>
+      {(type === 'prescription' || medicines.length > 0) && (
+        <section className="pt-4">
+          <h2 className="mb-2 break-after-avoid">{type === 'report' ? 'Medicines' : 'Rx'}</h2>
+          {medicines.length ? (
+            <table className="w-full border-collapse text-left">
+              <thead><tr className="border-b border-ink text-sm">{['', 'Medicine', 'Morning', 'Afternoon', 'Evening', 'Night', 'When', 'Days'].map((label, index) => <th key={index} scope="col" className={`py-1.5 pr-3 font-semibold ${index > 1 && index < 6 ? 'text-center' : ''}`}>{label}</th>)}</tr></thead>
               <tbody>
-                {prescriptionItems.map((p, i) => (
-                  <tr key={i} className="border-b border-slate-100">
-                    <td className="py-3 px-4 text-slate-400 font-medium">{i + 1}</td>
-                    <td className="py-3 px-4 font-bold text-slate-800">{p.name}</td>
-                    <td className="py-3 px-4 font-mono text-slate-600 font-medium">
-                      {[p.morning, p.afternoon, p.evening, p.night].map(v => v || '0').join(' - ')}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600">{p.when || 'As directed'}</td>
-                    <td className="py-3 px-4 text-slate-500 text-xs">{p.details || '—'}</td>
+                {medicines.map((item, index) => (
+                  <tr key={index} className="break-inside-avoid border-b border-line align-top">
+                    <td className="py-2 pr-3 text-mute">{index + 1}</td>
+                    <td className="py-2 pr-3"><span className="font-semibold">{item.name}</span>{item.details && <span className="block text-sm">{item.details}</span>}</td>
+                    {[item.morning, item.afternoon, item.evening, item.night].map((dose, slot) => <td key={slot} className="py-2 pr-3 text-center tabular-nums">{dose?.trim() && dose.trim() !== '0' ? <b className="text-lg font-bold">{dose}</b> : <span className="text-mute">0</span>}</td>)}
+                    <td className="py-2 pr-3">{item.when === 'SOS' ? 'Only when needed' : item.when || 'As directed'}</td>
+                    <td className="py-2 tabular-nums">{item.duration_days ?? '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : (
-            <div className="py-10 text-center text-slate-400 border border-dashed border-slate-200 rounded-lg">
-              No prescriptions recorded for this visit.
-            </div>
-          )}
+          ) : <p className="text-mute">No medicines were prescribed at this visit.</p>}
+        </section>
+      )}
 
-          {visit.encounter.advice && (
-            <div className="mt-8 p-4 bg-slate-50 rounded-lg border border-slate-200">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Advice &amp; Instructions</h3>
-              <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">{visit.encounter.advice}</p>
-            </div>
-          )}
-
-          {visit.encounter.followup_date && (
-            <div className="mt-4 p-4 bg-blue-50/50 rounded-lg border border-blue-100 flex items-center justify-between">
-              <h3 className="text-xs font-bold text-blue-600 uppercase tracking-widest">Next Followup</h3>
-              <p className="font-bold text-lg text-blue-900">{new Date(visit.encounter.followup_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-            </div>
-          )}
+      {(encounter.advice || followup) && (
+        <div className="space-y-4 pt-5">
+          {encounter.advice && <Part title="Advice"><p className="whitespace-pre-wrap">{encounter.advice}</p></Part>}
+          {followup && <Part title="Next visit"><p className="text-lg font-semibold">{fmtDate(followup)}</p></Part>}
         </div>
       )}
 
-      {/* ───── Doctor Signature ───── */}
-      <div className="mt-20 pt-6 flex justify-end">
-        <div className="text-center w-64">
-          {signatureUrl ? (
-            <div className="h-16 flex items-end justify-center mb-2">
-              <img src={signatureUrl} alt="Signature" className="max-h-full object-contain mix-blend-multiply" />
-            </div>
-          ) : (
-            <div className="h-16 mb-2 border-b border-dashed border-slate-300 w-full"></div>
-          )}
-          <p className="font-bold text-slate-900">Dr. {doctor?.username || 'Attending Doctor'}</p>
-          <p className="text-[10px] text-slate-500 uppercase tracking-widest mt-0.5">Medical Practitioner</p>
+      <div className="mt-10 flex break-inside-avoid justify-end">
+        <div className="w-60 text-center">
+          <div className="mb-2 flex h-16 items-end justify-center border-b border-line-strong">{signatureUrl && <img src={signatureUrl} alt="Signature" className="max-h-full object-contain mix-blend-multiply" />}</div>
+          <p className="font-semibold">{doctor ? `Dr. ${personName(doctor.username)}` : 'Doctor'}</p>
         </div>
       </div>
-
-      {/* ───── Footer with Contact Details ───── */}
-      <div className="mt-10 pt-4 border-t border-slate-300 text-center text-[10px] text-slate-400 space-x-3">
-        {c?.phone && <span>Phone: {c.phone}</span>}
-        {c?.whatsapp && <span>WhatsApp: {c.whatsapp}</span>}
-        {c?.support_email && <span>Email: {c.support_email}</span>}
-        {c?.website && <span>Website: {c.website}</span>}
-      </div>
-    </div>
+      {contact.length > 0 && <footer className="mt-8 flex flex-wrap justify-center gap-x-6 border-t border-line pt-3 text-sm text-mute">{contact.map(item => <span key={item as string}>{item}</span>)}</footer>}
+    </div>,
+    document.body,
   )
 }
+
+const Part = ({ title, children }: { title: string; children: ReactNode }) => <section className="break-inside-avoid"><h2 className="mb-1">{title}</h2>{children}</section>

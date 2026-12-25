@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { forget } from '../utils/remember'
 import type { User } from '../types'
 
 interface AuthState {
@@ -24,6 +25,7 @@ const useAuthStore = create<AuthState>((set) => ({
   logout: () => {
     localStorage.removeItem('access_token')
     localStorage.removeItem('refresh_token')
+    forget()
     set({ user: null, accessToken: null })
   },
 }))

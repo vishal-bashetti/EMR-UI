@@ -1,222 +1,393 @@
-import { useState, useMemo, useEffect } from 'react'
-import type { FormEvent, MouseEvent, ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, PointerEvent, ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { createPortal } from 'react-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'react-toastify'
+import type { Id } from 'react-toastify'
+import { isAxiosError } from 'axios'
+import i18next from 'i18next'
+import { getAppointments } from '../api/appointments'
 import {
   useAppointments,
   useAppointment,
   useCreateAppointment,
+  useMoveAppointment,
   useUpdateAppointment,
+  useUpdateAppointmentStatus,
   useDeleteAppointment,
   useAppointmentStatuses,
   useAppointmentTypes,
 } from '../hooks/useAppointments'
-import { usePatients, useCreatePatient } from '../hooks/usePatients'
-import { useDoctors } from '../hooks/useUsers'
+import { usePatient, usePatients, useCreatePatient } from '../hooks/usePatients'
+import { useDragAndDrop } from '../hooks/useDragAndDrop'
+import { useDoctors, useMe } from '../hooks/useUsers'
 import { useSettings } from '../hooks/useSettings'
 import { useClinicClosures, closureReason } from '../hooks/useClinicClosures'
-import { isAxiosError } from 'axios'
-import { useCreateInvoice, useInvoices, useUpdateInvoiceStatus } from '../hooks/useBilling'
-import { PaymentModal } from '../components/PaymentModal'
-import { InvoiceModal } from '../components/InvoiceModal'
-import { consultationPath, localDate } from '../utils/workflow'
+import type { ClinicClosures } from '../hooks/useClinicClosures'
+import { isPaid, useBillDesk } from '../hooks/useBillDesk'
+import type { BillDesk } from '../hooks/useBillDesk'
+import { BillAction, BillSign } from '../components/BillAction'
+import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, Segment, VisitStatus } from '../components/ui'
 import { Icons } from '../components/Icons'
+import { atFrontDesk, can, consultationPath, localDate, worklistStage } from '../utils/workflow'
+import { ageSex, fmtDate, fmtDay, fmtMoney, fmtShortDate, patientName, personName } from '../utils/format'
 import { cn } from '../utils/cn'
-import type { Appointment, AppointmentInput, Patient } from '../types'
+import { errorText } from '../utils/errors'
+import type { Appointment, AppointmentInput, AppointmentMove, AppointmentStatusConfig, AppointmentType, Patient, User } from '../types'
 
-// ─── Utilities ────────────────────────────────────────────────────────────────
+// ─── Dates and times ──────────────────────────────────────────────────────────
 
-type CalendarViewMode = 'day' | 'week' | 'month'
+type CalendarView = 'day' | 'week' | 'month'
 
-function generateTimeSlots(start?: string, end?: string, durationStr?: string): string[] {
-  const duration = parseInt(durationStr ?? '', 10)
-  if (!start || !end || isNaN(duration)) return []
+/** The API sends at most this many appointments per request, earliest first. */
+const API_LIMIT = 500
+
+const midnight = (day: string) => new Date(`${day}T00:00:00`)
+const twoDigits = (value: number) => String(value).padStart(2, '0')
+/** 10:30, the same in every language, so it can be compared and sent. */
+const clock = (value: string | Date) => {
+  const date = new Date(value)
+  return `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
+}
+const minutesOf = (time: string) => {
+  const [hours, minutes] = time.split(':').map(Number)
+  return hours * 60 + minutes
+}
+const dayOf = (row: Appointment) => localDate(new Date(row.appointment_time))
+const inWords = (day: string, options: Intl.DateTimeFormatOptions) =>
+  midnight(day).toLocaleDateString(i18next.language?.startsWith('kn') ? 'kn-IN-u-nu-latn' : 'en-GB', options)
+
+function generateTimeSlots(start?: string, end?: string, duration?: string): string[] {
+  const step = parseInt(duration ?? '', 10)
+  if (!start || !end || !(step > 0)) return []
   const slots: string[] = []
-  const [startHour, startMin] = start.split(':').map(Number)
-  const [endHour, endMin] = end.split(':').map(Number)
-  const current = new Date()
-  current.setHours(startHour, startMin, 0, 0)
-  const endTime = new Date()
-  endTime.setHours(endHour, endMin, 0, 0)
-  while (current <= endTime) {
-    const hh = String(current.getHours()).padStart(2, '0')
-    const mm = String(current.getMinutes()).padStart(2, '0')
-    slots.push(`${hh}:${mm}`)
-    current.setMinutes(current.getMinutes() + duration)
-  }
+  for (let at = minutesOf(start); at <= minutesOf(end); at += step) slots.push(`${twoDigits(Math.floor(at / 60))}:${twoDigits(at % 60)}`)
   return slots
 }
 
-function getInitials(first?: string, last?: string): string {
-  return `${(first || '?')[0]}${(last || '?')[0]}`.toUpperCase()
+/** `count` days in a row, starting on the Monday on or before `from`. */
+function daysFromMonday(from: Date, count: number) {
+  const monday = from.getDate() - (from.getDay() + 6) % 7
+  return Array.from({ length: count }, (_, index) => localDate(new Date(from.getFullYear(), from.getMonth(), monday + index)))
 }
 
-const AVATAR_PALETTE = [
-  '#059669', '#0d9488', '#0284c7', '#4f46e5',
-  '#7c3aed', '#c026d3', '#db2777', '#ea580c',
-  '#d97706', '#16a34a',
-]
-
-function avatarColor(name = ''): string {
-  let h = 0
-  for (let i = 0; i < name.length; i++) h = name.charCodeAt(i) + ((h << 5) - h)
-  return AVATAR_PALETTE[Math.abs(h) % AVATAR_PALETTE.length]
+function getMonthDays(day: string) {
+  const base = midnight(day)
+  const first = new Date(base.getFullYear(), base.getMonth(), 1)
+  const length = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate()
+  return daysFromMonday(first, Math.max(5, Math.ceil(((first.getDay() + 6) % 7 + length) / 7)) * 7)
 }
 
-function formatLongDate(dateStr: string): string {
-  const d = new Date(dateStr + 'T00:00:00')
-  return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+function useNow() {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return now
 }
 
-function isToday(dateStr: string): boolean {
-  return localDate() === dateStr
+// ─── What an appointment looks like ───────────────────────────────────────────
+
+/** Once an appointment has one of these it can no longer be changed. */
+const FINAL = ['No Show', 'Completed', 'Cancelled']
+
+const stageOf = worklistStage
+const TONE: Record<ReturnType<typeof stageOf>, string> = {
+  scheduled: 'border-line-strong bg-well',
+  waiting: 'border-ink bg-well',
+  consulting: 'border-pen-fill bg-pen-tint',
+  finished: 'border-line bg-sheet text-mute',
+}
+const isMissed = (row: Appointment) => row.status === 'Cancelled' || row.status === 'No Show'
+const doctorName = (doctor?: Pick<User, 'username'> | null) => doctor?.username ? `Dr. ${personName(doctor.username)}` : 'Doctor not known'
+
+const facts = (row: Appointment, withDoctor = false) => {
+  const type = row.appointment_type?.name
+  return [
+    row.token_number && `Token ${row.token_number}`, ageSex(row.patient), type,
+    row.status === 'Arrived' && !type?.toLowerCase().includes('walk') && 'Walk-in',
+    withDoctor && doctorName(row.doctor),
+  ].filter(Boolean).join(', ')
 }
 
-function getWeekDays(dateStr: string): { start: string; end: string; days: Date[] } {
-  const base = new Date(dateStr + 'T00:00:00')
-  const day = base.getDay() // 0 is Sun, 1 is Mon...
-  const diff = base.getDate() - day + (day === 0 ? -6 : 1) // align to Monday
-  const monday = new Date(base)
-  monday.setDate(diff)
+const problem = (error: unknown, fallback: string) => {
+  const detail = isAxiosError(error) ? error.response?.data?.detail : null
+  return typeof detail === 'string' ? detail : fallback
+}
 
-  const days: Date[] = []
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(monday)
-    d.setDate(monday.getDate() + i)
-    days.push(d)
+/** Everything a block on the calendar needs to know about the person at the desk. */
+interface Desk {
+  now: Date
+  canBook: boolean
+  manages: boolean
+  clinical: boolean
+  bills: BillDesk
+  open: (id: number) => void
+  checkIn: (row: Appointment) => void
+  failed: { id: number; message: string } | null
+}
+
+const canCheckIn = (row: Appointment, desk: Desk) => desk.manages && stageOf(row) === 'scheduled' && dayOf(row) === localDate(desk.now)
+/** The notes belong to the doctor who began them, so the patient stays there. */
+const hasStarted = (row: Appointment) => !!row.encounter_id || stageOf(row) === 'consulting'
+const isOver = (row: Appointment) => stageOf(row) === 'finished' || row.encounter_status === 'Completed'
+
+/** How far the visit has got, and how long someone has been kept waiting. */
+function Progress({ row, now }: { row: Appointment; now: Date }) {
+  const past = Math.floor((+now - +new Date(row.appointment_time)) / 60_000)
+  const isLate = stageOf(row) === 'waiting' && dayOf(row) === localDate(now) && past >= 5
+  return (
+    <span className="text-sm">
+      <VisitStatus status={row.status} />
+      {isLate && <span className="block text-warn">{past < 60 ? `${past} min` : `${Math.floor(past / 60)} h ${past % 60} min`} {row.status === 'Arrived' ? 'since arriving' : 'past slot'}</span>}
+    </span>
+  )
+}
+
+/** The name opens the appointment; its click area covers the whole block. */
+function NameButton({ row, desk }: { row: Appointment; desk: Desk }) {
+  return (
+    <button type="button" onClick={() => desk.open(row.id)} className={cn('link link-ink max-w-full truncate after:absolute after:inset-0', isOver(row) && 'font-normal !text-mute', isMissed(row) && 'line-through')}>
+      {patientName(row.patient, `Patient ${row.patient_id}`)}
+    </button>
+  )
+}
+
+/** At most two: the next step for the patient, and the money. */
+function BlockActions({ row, desk, narrow }: { row: Appointment; desk: Desk; narrow?: boolean }) {
+  const name = patientName(row.patient, `Patient ${row.patient_id}`)
+  const bill = narrow ? desk.bills.billOf(row) : undefined
+  const checkIn = canCheckIn(row, desk)
+  const start = !narrow && desk.clinical && !checkIn && !isOver(row) && (stageOf(row) !== 'scheduled' || dayOf(row) === localDate(desk.now))
+  return (
+    <>
+      <span data-no-drag className={cn('relative z-[2] flex flex-wrap items-center gap-1.5', narrow ? 'empty:hidden' : 'max-md:empty:hidden md:min-w-52 md:justify-end')}>
+        {bill && !isPaid(bill) && <BillSign bill={bill} />}
+        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} className="btn btn-sm" aria-label={`Check in ${name}`}>{Icons.userCheck}Check in</button>}
+        {start && <Link to={consultationPath(row)} className="btn btn-sm" aria-label={`${row.encounter_id ? 'Resume' : 'Start'} consultation for ${name}`}>{Icons.stethoscope}{row.encounter_id ? 'Resume' : 'Start'}</Link>}
+        {!narrow && <BillAction row={row} desk={desk.bills} quiet />}
+      </span>
+      {desk.failed?.id === row.id && <p role="alert" className="basis-full text-sm text-alert">{desk.failed.message}</p>}
+    </>
+  )
+}
+
+function DayBlock({ row, desk, slot, narrow, isLifted, onPickUp }: {
+  row: Appointment; desk: Desk; slot: string; narrow: boolean
+  isLifted?: boolean; onPickUp?: (press: PointerEvent<HTMLElement>) => void
+}) {
+  const time = clock(row.appointment_time)
+  return (
+    <div onPointerDown={onPickUp} className={cn('relative z-[1] flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md border-l-[3px] py-1.5 pr-2 pl-2.5', TONE[stageOf(row)], onPickUp && 'select-none pl-7 [-webkit-touch-callout:none]', isLifted && 'opacity-40')}>
+      {onPickUp && <span aria-hidden="true" data-tip="Drag to another doctor or time" className="absolute inset-y-0 left-0 z-[2] grid w-7 cursor-grab place-items-center text-mute hover:text-pen">{Icons.grip}</span>}
+      <div className="min-w-0 flex-1 basis-32">
+        <p className="flex min-w-0 items-baseline gap-2">{time !== slot && <span className="font-medium tabular-nums">{time}</span>}<NameButton row={row} desk={desk} /></p>
+        <p className="truncate text-sm text-mute">{facts(row)}</p>
+      </div>
+      {!narrow ? <div className="w-36"><Progress row={row} now={desk.now} /></div> : stageOf(row) !== 'scheduled' && <Progress row={row} now={desk.now} />}
+      <BlockActions row={row} desk={desk} narrow={narrow} />
+    </div>
+  )
+}
+
+function WeekBlock({ row, desk, slot, withDoctor }: { row: Appointment; desk: Desk; slot: string; withDoctor: boolean }) {
+  const time = clock(row.appointment_time), name = patientName(row.patient, `Patient ${row.patient_id}`), stage = stageOf(row)
+  return (
+    <button type="button" onClick={() => desk.open(row.id)} title={`${time} ${name}, ${facts(row, true)}`} className={cn('relative z-[1] block w-full min-w-0 rounded-md border-l-[3px] px-1.5 py-1 text-left text-sm hover:bg-pen-tint', TONE[stage])}>
+      <span className="sr-only">{time} </span>
+      <span className={cn('block truncate', stage !== 'finished' && 'font-medium', isMissed(row) && 'line-through')}>{time !== slot && <span aria-hidden="true" className="tabular-nums">{time} </span>}{name}</span>
+      {withDoctor && <span className="block truncate text-mute">{doctorName(row.doctor)}</span>}
+      {stage !== 'scheduled' && <span className="block truncate [&_.status]:text-sm"><VisitStatus status={row.status} /></span>}
+    </button>
+  )
+}
+
+// ─── Day and week: times down the side, a doctor or a day per column ──────────
+
+interface Column {
+  key: string
+  date: string
+  doctorId?: number
+  /** For "Book 10:30, …" */
+  name: string
+  head: ReactNode
+  closed: string | null
+  /** This doctor can be given more patients. */
+  takes?: boolean
+  rows: Appointment[]
+}
+
+function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, isLoading, desk, onBook, onMove }: {
+  label: string; isLoading?: boolean; columns: Column[]; slots: string[]; minutes: number; week?: boolean; withDoctor?: boolean; desk: Desk
+  onBook: (date: string, time: string, doctorId?: number) => void
+  /** Without it nothing can be dragged. */
+  onMove?: (row: Appointment, to: AppointmentMove) => void
+}) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const nowRow = useRef<HTMLTableRowElement>(null)
+  const today = localDate(desk.now), nowTime = clock(desk.now)
+  const single = columns.length === 1
+
+  // A walk-in at 10:17 belongs in the 10:00 row. Outside opening hours a time gets its own row.
+  const slotOf = (time: string) => {
+    const slot = slots.filter(start => start <= time).at(-1)
+    return slot && minutesOf(time) < minutesOf(slot) + minutes ? slot : time
   }
-  const start = localDate(days[0])
-  const end = localDate(days[6])
-  return { start, end, days }
-}
-
-function getMonthDays(dateStr: string): { start: string; end: string; monthLabel: string; days: Date[]; currentMonth: number } {
-  const base = new Date(dateStr + 'T00:00:00')
-  const year = base.getFullYear()
-  const month = base.getMonth()
-  const firstDay = new Date(year, month, 1)
-  const lastDay = new Date(year, month + 1, 0)
-
-  // Align start to preceding Monday
-  const startDay = firstDay.getDay()
-  const offset = startDay === 0 ? 6 : startDay - 1
-  const calStart = new Date(firstDay)
-  calStart.setDate(firstDay.getDate() - offset)
-
-  const days: Date[] = []
-  const cur = new Date(calStart)
-  for (let i = 0; i < 42; i++) {
-    days.push(new Date(cur))
-    cur.setDate(cur.getDate() + 1)
-    if (i >= 28 && cur.getMonth() !== month && cur.getDay() === 1) {
-      break
+  const times = [...new Set([...slots, ...columns.flatMap(column => column.rows.map(row => slotOf(clock(row.appointment_time))))])].sort()
+  const cellOf = (column: Column, time: string) => `${column.key}|${time}`
+  /** Where a dragged patient would go. Nothing for the place they are in already. */
+  const destination = (row: Appointment, cell: string | null) => {
+    const time = cell?.split('|')[1], column = columns.find(item => time && cellOf(item, time) === cell)
+    if (!time || !column?.doctorId) return null
+    const isSameDoctor = column.doctorId === row.doctor_id, isSameTime = time === slotOf(clock(row.appointment_time))
+    return isSameDoctor && isSameTime ? null : {
+      name: column.name, time: isSameTime ? clock(row.appointment_time) : time,
+      others: column.rows.filter(other => other.id !== row.id && !isMissed(other) && slotOf(clock(other.appointment_time)) === time).length,
+      to: { ...(!isSameDoctor && { doctor_id: column.doctorId }), ...(!isSameTime && { appointment_time: `${column.date}T${time}:00` }) },
     }
   }
+  const { drag, label: dragLabel, pickUp } = useDragAndDrop<Appointment>(scroller, (row, cell) => {
+    const place = destination(row, cell)
+    if (place) onMove?.(row, place.to)
+  })
+  const target = drag && destination(drag.item, drag.over)
+  const nowSlot = columns.some(column => column.date === today) ? slotOf(nowTime) : null
 
-  return {
-    start: localDate(days[0]),
-    end: localDate(days[days.length - 1]),
-    monthLabel: base.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }),
-    days,
-    currentMonth: month,
-  }
-}
+  useEffect(() => {
+    if (scroller.current && nowRow.current) scroller.current.scrollTop = nowRow.current.offsetTop - 140
+  }, [])
 
-// ─── Reusable Sub-components ─────────────────────────────────────────────────
-
-function Avatar({ first, last, size = 36, fontSize = 12 }: { first?: string; last?: string; size?: number; fontSize?: number }) {
-  const bg = avatarColor(first || '')
   return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        borderRadius: '50%',
-        flexShrink: 0,
-        background: bg,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize,
-        fontWeight: 800,
-        color: 'white',
-        letterSpacing: '0.04em',
-      }}
-    >
-      {getInitials(first, last)}
+    <div ref={scroller} aria-busy={isLoading} className="relative hidden max-h-[max(380px,calc(100dvh-280px))] overflow-auto rounded-b-[10px] border-t border-line md:block">
+      <table className="w-full table-fixed border-separate border-spacing-0" style={{ minWidth: 64 + columns.length * (week ? 88 : 190) }}>
+        <caption className="sr-only">{label}{isLoading && ', loading'}</caption>
+        <colgroup><col className="w-16" />{columns.map(column => <col key={column.key} />)}</colgroup>
+        <thead className={cn(single && 'sr-only')}>
+          <tr>
+            <th scope="col" className="sticky top-0 left-0 z-30 border-b border-line bg-sheet"><span className="sr-only">Time</span></th>
+            {columns.map(column => <th key={column.key} scope="col" className="sticky top-0 z-20 border-b border-l border-line bg-sheet p-1 text-left align-top text-sm font-normal">{column.head}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {times.map((time, index) => {
+            const onTheHour = time.endsWith(':00')
+            const edge = index > 0 && cn('border-t', onTheHour ? 'border-t-line' : 'border-t-line/50')
+            const nowAt = time === nowSlot ? { top: `${(minutesOf(nowTime) - minutesOf(time)) / minutes * 100}%` } : undefined
+            return (
+              <tr key={time} ref={nowAt ? nowRow : undefined}>
+                <th scope="row" className={cn('sticky left-0 z-10 bg-sheet pt-1.5 pr-2.5 text-right align-top text-sm font-normal tabular-nums', onTheHour ? 'text-ink' : 'text-mute', edge)}>
+                  {/* The current time takes the place of the hour it would cover. */}
+                  <span className={cn(nowAt && minutesOf(nowTime) - minutesOf(time) < minutes * 0.75 && 'opacity-0')}>{time}</span>
+                  {nowAt && <span className="absolute right-0 -translate-y-1/2 bg-sheet px-2.5 font-semibold text-pen" style={nowAt}><span className="sr-only">Now </span>{nowTime}</span>}
+                </th>
+                {columns.map(column => {
+                  const here = column.rows.filter(row => slotOf(clock(row.appointment_time)) === time)
+                  const free = desk.canBook && !column.closed
+                  const cell = cellOf(column, time)
+                  const book = () => onBook(column.date, time, column.doctorId)
+                  return (
+                    <td key={column.key} data-cell={onMove && column.takes && !column.closed ? cell : undefined} className={cn('relative h-11 border-l border-l-line p-1 align-top', edge, column.closed && 'bg-well')}>
+                      {nowAt && column.date === today && <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 border-t-2 border-pen" style={nowAt} />}
+                      {target && drag.over === cell && <span aria-hidden="true" className="pointer-events-none absolute inset-0.5 z-[3] rounded-md border-2 border-pen-fill bg-pen-tint/60" />}
+                      {isLoading && index % 4 === 1 && !column.closed && <span aria-hidden="true" className="skeleton h-9" />}
+                      {here.length > 0 ? (
+                        <div className="flex items-start gap-1">
+                          <div className="grid min-w-0 flex-1 gap-1">
+                            {here.map(row => week ? <WeekBlock key={row.id} row={row} desk={desk} slot={time} withDoctor={withDoctor} /> : <DayBlock key={row.id} row={row} desk={desk} slot={time} narrow={!single} isLifted={drag?.item.id === row.id}
+                              onPickUp={onMove && !column.closed && !FINAL.includes(row.status) && !hasStarted(row) ? pickUp(row) : undefined} />)}
+                          </div>
+                          {free && !week && <button type="button" onClick={book} className="btn btn-quiet btn-icon btn-sm" aria-label={`Book another at ${time}, ${column.name}`} data-tip={`Book another at ${time}`}>{Icons.plus}</button>}
+                        </div>
+                      ) : free && !drag && (
+                        // Not a tab stop: with the keyboard, the button at the top of the page books any time.
+                        <button type="button" tabIndex={-1} onClick={book} aria-label={`Book ${time}, ${column.name}`} className="absolute inset-0.5 z-[1] rounded-md px-2.5 text-left text-sm font-medium text-pen opacity-0 hover:bg-pen-tint hover:opacity-100 focus-visible:opacity-100">Book {time}</button>
+                      )}
+                    </td>
+                  )
+                })}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      {drag && createPortal(
+        <div ref={dragLabel} aria-hidden="true" className="drag-label">
+          <span className="block truncate font-semibold">{patientName(drag.item.patient, `Patient ${drag.item.patient_id}`)}</span>
+          {target ? <span className="block text-sm">Move to {target.name}, <span className="tabular-nums">{target.time}</span>{target.others > 0 && <span className="block text-warn">{target.others} already booked then</span>}</span>
+            : <span className="block text-sm text-mute">Drop on a doctor and time</span>}
+        </div>, document.body)}
     </div>
   )
 }
 
-function FieldLabel({ children }: { children: ReactNode }) {
-  return (
-    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-      {children}
-    </div>
-  )
-}
-
-function ModalCard({ onClose, title, children, maxWidth = 480 }: { onClose: () => void; title: ReactNode; children: ReactNode; maxWidth?: number }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
-      <div
-        className="bg-white rounded-2xl w-full shadow-2xl border border-slate-200 overflow-hidden relative my-6"
-        style={{ maxWidth }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="p-6">
-          <button
-            onClick={onClose}
-            className="absolute top-5 right-5 size-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center text-sm font-bold transition-colors cursor-pointer"
-          >
-            ✕
-          </button>
-          <h3 className="text-lg font-bold text-slate-900 mb-5">
-            {title}
-          </h3>
-          {children}
-        </div>
+/** The same day on a phone: a list instead of a grid. */
+function DayList({ rows, desk, isToday, withDoctor }: { rows: Appointment[]; desk: Desk; isToday: boolean; withDoctor: boolean }) {
+  const before = isToday ? rows.filter(row => +new Date(row.appointment_time) <= +desk.now).length : -1
+  const nowMark = <li key="now" className="flex items-center gap-2 px-4 text-sm font-semibold text-pen tabular-nums">Now {clock(desk.now)}<span className="h-0.5 flex-1 bg-pen" /></li>
+  const items = rows.map(row => (
+    <li key={row.id} className="relative grid grid-cols-[48px_minmax(0,1fr)] gap-x-2 px-4 py-3">
+      <span className={cn('tabular-nums', isOver(row) ? 'text-mute' : 'font-semibold')}>{clock(row.appointment_time)}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1 basis-36"><NameButton row={row} desk={desk} /><p className="text-sm text-mute">{facts(row, withDoctor)}</p><Progress row={row} now={desk.now} /></div>
+        <BlockActions row={row} desk={desk} />
       </div>
+    </li>
+  ))
+  return <ul className="divide-y divide-line">{before < 0 ? items : [...items.slice(0, before), nowMark, ...items.slice(before)]}</ul>
+}
+
+// ─── Month ────────────────────────────────────────────────────────────────────
+
+function MonthGrid({ days, selected, today, rowsOn, closures, isLoading, onPick }: {
+  isLoading: boolean; days: string[]; selected: string; today: string; rowsOn: (day: string) => Appointment[]; closures?: ClinicClosures; onPick: (day: string) => void
+}) {
+  return (
+    <div aria-busy={isLoading} className="grid grid-cols-7 overflow-hidden rounded-b-[10px] border-t border-line">
+      {days.slice(0, 7).map(day => <div key={day} aria-hidden="true" className="px-2 py-1.5 text-sm text-mute max-md:text-center">{inWords(day, { weekday: 'short' })}</div>)}
+      {days.map(day => {
+        const rows = rowsOn(day), closed = closureReason(closures, day), isThisMonth = day.slice(0, 7) === selected.slice(0, 7)
+        return (
+          <button key={day} type="button" onClick={() => onPick(day)} aria-current={day === today ? 'date' : undefined}
+            className={cn('flex min-h-16 min-w-0 flex-col gap-1 border-t border-l border-line p-1 text-left hover:bg-pen-tint nth-[7n+1]:border-l-0 md:min-h-28 md:p-2', (closed || !isThisMonth) && 'bg-well', day === selected && 'bg-pen-tint')}>
+            <span className="flex items-baseline gap-1.5 max-md:flex-col max-md:items-center max-md:gap-0">
+              <span className="sr-only">{fmtDay(day)}</span>
+              <span aria-hidden="true" className={cn('text-md tabular-nums', isThisMonth ? 'font-semibold' : 'text-mute', day === today && 'text-pen')}>{Number(day.slice(8))}</span>
+              {day === today && <span className="text-xs font-semibold text-pen">Today</span>}
+              {rows.length > 0 && <span className="text-sm text-mute tabular-nums md:ml-auto">{rows.length}<span className="max-lg:sr-only"> booked</span></span>}
+            </span>
+            {closed && <span className="block w-full truncate text-xs text-warn max-md:text-center md:text-sm">Closed<span className="max-md:sr-only">: {closed}</span></span>}
+            <span className="hidden w-full min-w-0 text-sm md:block">
+              {isLoading && isThisMonth && !closed && <span aria-hidden="true" className="skeleton mt-1 h-3 w-4/5" />}
+              {rows.slice(0, 2).map(row => <span key={row.id} className={cn('block truncate', isOver(row) && 'text-mute', isMissed(row) && 'line-through')}><span className="tabular-nums">{clock(row.appointment_time)}</span> {patientName(row.patient, `Patient ${row.patient_id}`)}</span>)}
+              {rows.length > 2 && <span className="block text-mute">and {rows.length - 2} more</span>}
+            </span>
+          </button>
+        )
+      })}
     </div>
   )
 }
 
-// ─── Form State Types ────────────────────────────────────────────────────────
+// ─── Booking ──────────────────────────────────────────────────────────────────
 
-interface ScheduleForm {
-  patient_id: number | string
+interface BookingForm {
   doctor_id: string
   appointment_type_id: string
   appointment_time: string
   status: string
 }
 
-interface NewPatientForm {
-  first_name: string
-  last_name: string
-  dob: string
-  gender: string
-  contact_number: string
-  email: string
-  blood_group: string
-  emergency_contact: string
-  emergency_phone: string
-  address: string
-  opd_number: string
-  language: string
-  is_active: number
-}
-
-type NewPatientTextField = 'first_name' | 'last_name' | 'contact_number' | 'dob'
-
-const EMPTY_PATIENT_FORM: NewPatientForm = {
+const EMPTY_PATIENT = {
   first_name: '',
   last_name: '',
   dob: '',
-  gender: 'Male',
+  gender: '',
   contact_number: '',
   email: '',
-  blood_group: 'A+',
+  blood_group: '',
   emergency_contact: '',
   emergency_phone: '',
   address: '',
@@ -225,1216 +396,622 @@ const EMPTY_PATIENT_FORM: NewPatientForm = {
   is_active: 1,
 }
 
-// ─── Main Component ───────────────────────────────────────────────────────────
+const patientFacts = (patient: Patient) => [ageSex(patient), patient.contact_number, patient.opd_number].filter(Boolean).join(', ')
+
+function PatientPicker({ focus, onPick, onNew }: { focus: boolean; onPick: (patient: Patient) => void; onNew?: (typed: string) => void }) {
+  const { t } = useTranslation()
+  const [search, setSearch] = useState('')
+  const [debounced, setDebounced] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(search), 300)
+    return () => clearTimeout(timer)
+  }, [search])
+  const patients = usePatients(debounced, { enabled: !!debounced })
+  const isSearching = patients.isFetching || search !== debounced
+  const found = patients.data ?? []
+
+  return (
+    <div className="mb-4 border-b border-line pb-4">
+      <div className="flex items-end gap-2">
+        <Field label={t('appointments.searchPatient')} className="flex-1">
+          <input type="search" data-autofocus autoFocus={focus} autoComplete="off" className="input" value={search} placeholder={t('appointments.searchPlaceholder')} onChange={event => setSearch(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter' && search && !isSearching && found[0]) { event.preventDefault(); onPick(found[0]) } }} />
+        </Field>
+        {onNew && <button type="button" onClick={() => onNew(search)} className="btn">{Icons.userPlus}{t('appointments.newPatientBtn')}</button>}
+      </div>
+      {search && (isSearching ? <p role="status" className="pt-3 text-mute">{t('appointments.searching')}</p>
+        : patients.isError ? <LoadError what="patients" onRetry={() => void patients.refetch()} className="mx-0 mt-3 mb-0" />
+        : found.length === 0 ? <p role="status" className="pt-3 text-mute">{t('appointments.noneFound')}</p>
+        : (
+          <ul className="-mx-2.5 mt-2 max-h-60 overflow-y-auto">
+            {found.slice(0, 30).map(patient => (
+              <li key={patient.id}>
+                <button type="button" onClick={() => onPick(patient)} className="menu-item">
+                  <span className="min-w-0"><span className="block font-semibold">{patientName(patient)}</span><span className="block text-sm text-mute">{patientFacts(patient)}</span></span>
+                </button>
+              </li>
+            ))}
+            {found.length > 30 && <li className="px-2.5 py-2 text-mute">and {found.length - 30} more. Type more of the name, or the phone number.</li>}
+          </ul>
+        ))}
+    </div>
+  )
+}
+
+/** Registers someone without leaving the booking. */
+function NewPatientDialog({ typed, onClose, onSaved }: { typed: string; onClose: () => void; onSaved: (patient: Patient) => void }) {
+  const { t } = useTranslation()
+  const create = useCreatePatient()
+  const [form, setForm] = useState(() => {
+    const text = typed.trim()
+    if (/^[+\d][\d\s-]*$/.test(text)) return { ...EMPTY_PATIENT, contact_number: text }
+    const [first, ...rest] = text.split(/\s+/)
+    return { ...EMPTY_PATIENT, first_name: first, last_name: rest.join(' ') }
+  })
+  const field = (key: Exclude<keyof typeof EMPTY_PATIENT, 'is_active'>) => ({
+    className: 'input', value: form[key],
+    onChange: (event: { target: { value: string } }) => setForm(current => ({ ...current, [key]: event.target.value })),
+  })
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      const patient = await create.mutateAsync(form)
+      toast.success('Patient saved')
+      onSaved(patient)
+    } catch { /* shown above the buttons */ }
+  }
+
+  return (
+    <Modal onClose={onClose} title="New patient" keepOpen footer={<>
+      <button type="button" onClick={onClose} className="btn">{t('common.back')}</button>
+      <button type="submit" form="new-patient" disabled={create.isPending} className="btn btn-primary">{Icons.check}{create.isPending ? t('common.saving') : 'Save patient'}</button>
+    </>}>
+      <form id="new-patient" onSubmit={save} className="grid gap-3.5 sm:grid-cols-2">
+        <Field label="First name" required><input data-autofocus {...field('first_name')} /></Field>
+        <Field label="Last name" required><input {...field('last_name')} /></Field>
+        <Field label="Phone number" required><input type="tel" {...field('contact_number')} /></Field>
+        <Field label="OPD or medical record number" required><input {...field('opd_number')} /></Field>
+        <Field label="Date of birth" required><input type="date" max={localDate()} {...field('dob')} /></Field>
+        <Field label="Gender" required>
+          <select {...field('gender')}><option value="">{t('common.select')}</option><option value="Male">Male</option><option value="Female">Female</option><option value="Other">Other</option></select>
+        </Field>
+        <Field label="Blood group" hint="Leave empty if not known"><input list="quick-patient-blood-groups" {...field('blood_group')} /></Field>
+        <Field label="Preferred language"><input list="quick-patient-languages" {...field('language')} /></Field>
+        <datalist id="quick-patient-blood-groups">{['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map(group => <option key={group} value={group} />)}</datalist>
+        <datalist id="quick-patient-languages">{['Telugu', 'Hindi', 'English', 'Tamil', 'Kannada', 'Malayalam', 'Urdu', 'Marathi', 'Bengali'].map(language => <option key={language} value={language} />)}</datalist>
+      </form>
+      {create.isError && <Notice tone="alert" role="alert" className="mt-4">{problem(create.error, 'Could not save the patient. Try again.')}</Notice>}
+    </Modal>
+  )
+}
+
+/** One of the lists a form needs, or the reason it is missing. */
+interface Choices<T> { data?: T[]; isError: boolean; refetch: () => unknown }
+
+function BookingDialog({ isWalkin, suggested, presetPatientId, doctors, types, statuses, closures, onClose }: {
+  isWalkin: boolean
+  /** Fills every field the user has not touched, also when it arrives late. */
+  suggested: BookingForm
+  presetPatientId?: number
+  doctors: Choices<User>; types: Choices<AppointmentType>; statuses: Choices<AppointmentStatusConfig>
+  closures?: ClinicClosures
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const { data: me } = useMe()
+  const create = useCreateAppointment()
+  const preset = usePatient(presetPatientId)
+  const [touched, setTouched] = useState<Partial<BookingForm>>({})
+  const [picked, setPicked] = useState<Patient | null>()
+  const [registering, setRegistering] = useState<string | null>(null)
+  const [error, setError] = useState('')
+
+  const form = { ...suggested, ...touched }
+  const patient = picked === undefined ? preset.data : picked
+  const closed = closureReason(closures, form.appointment_time.slice(0, 10))
+  const statusNames = statuses.data?.map(status => status.name) ?? []
+  const action = isWalkin ? 'Add walk-in' : t('appointments.scheduleAppointment')
+
+  const field = (key: keyof BookingForm) => ({
+    className: 'input', value: form[key],
+    onChange: (event: { target: { value: string } }) => setTouched(current => ({ ...current, [key]: event.target.value })),
+  })
+  const pick = (chosen: Patient) => { setPicked(chosen); setRegistering(null); setError('') }
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!patient) { setError('Choose a patient first.'); return }
+    if (closed) { setError(`Clinic closed: ${closed}. Choose another date.`); return }
+    setError('')
+    try {
+      const saved = await create.mutateAsync({
+        patient_id: Number(patient.id),
+        doctor_id: Number(form.doctor_id),
+        appointment_type_id: Number(form.appointment_type_id),
+        appointment_time: form.appointment_time + (form.appointment_time.length === 16 ? ':00' : ''),
+        status: form.status,
+      })
+      const token = saved?.token_number ? `, token ${saved.token_number}` : ''
+      toast.success(isWalkin ? `Walk-in added${token}` : `Appointment scheduled for ${fmtShortDate(form.appointment_time)}, ${clock(form.appointment_time)}${token}`)
+      onClose()
+    } catch (failure) {
+      setError(problem(failure, 'Could not book the appointment. Try again.'))
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} title={isWalkin ? 'Add walk-in' : t('appointments.scheduleTitle')} keepOpen footer={<>
+      <button type="button" onClick={onClose} className="btn">{t('common.cancel')}</button>
+      <button type="submit" form="booking" disabled={create.isPending || !!closed} className="btn btn-primary">{Icons.check}{create.isPending ? t('common.saving') : action}</button>
+    </>}>
+      {patient ? (
+        <div className="mb-4 flex items-center gap-3 border-b border-line pb-4">
+          <div className="min-w-0 flex-1"><p className="font-semibold">{patientName(patient)}</p><p className="text-sm text-mute">{patientFacts(patient)}</p></div>
+          <button type="button" autoFocus={!!picked} onClick={() => setPicked(null)} className="btn btn-sm">{t('appointments.change')}</button>
+        </div>
+      ) : preset.isLoading && picked === undefined ? <Loading rows={1} className="mb-4 px-0 py-0" />
+        : <>
+          {preset.isError && picked === undefined && <LoadError what="the chosen patient" onRetry={() => void preset.refetch()} className="mx-0 mb-4" />}
+          <PatientPicker focus={picked === null} onPick={pick} onNew={can(me, 'manage_patients') ? setRegistering : undefined} />
+        </>}
+
+      <form id="booking" onSubmit={submit} className="grid gap-3.5 sm:grid-cols-2">
+        <Field label={t('appointments.doctor')} required>
+          <select {...field('doctor_id')}>
+            <option value="">{t('appointments.selectDoctor')}</option>
+            {doctors.data?.map(doctor => <option key={doctor.id} value={doctor.id}>{doctorName(doctor)}</option>)}
+          </select>
+        </Field>
+        <Field label={t('appointments.appointmentType')} required>
+          <select {...field('appointment_type_id')}>
+            <option value="">{t('appointments.selectType')}</option>
+            {types.data?.map(type => <option key={type.id} value={type.id}>{type.name}, {fmtMoney(type.rate)}</option>)}
+          </select>
+        </Field>
+        <Field label={t('appointments.dateTimeField')} required error={closed && `Clinic closed: ${closed}. Choose another date.`}>
+          <input type="datetime-local" {...field('appointment_time')} />
+        </Field>
+        <Field label={t('settings.colStatus')} required>
+          <select {...field('status')}>
+            {[...new Set([form.status, ...statusNames])].map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </Field>
+      </form>
+      {([['doctors', doctors], ['appointment types', types], ['statuses', statuses]] as const).map(([what, list]) => list.isError && <LoadError key={what} what={what} onRetry={() => void list.refetch()} className="mx-0 mt-4 mb-0" />)}
+      {error && <Notice tone="alert" role="alert" className="mt-4">{error}</Notice>}
+      {registering !== null && <NewPatientDialog typed={registering} onClose={() => setRegistering(null)} onSaved={pick} />}
+    </Modal>
+  )
+}
+
+// ─── One appointment ──────────────────────────────────────────────────────────
+
+function ConfirmDialog({ title, action, icon, keep, isPending, error, onConfirm, onClose, children }: {
+  title: string; action: string; icon?: ReactNode; keep: string; isPending: boolean; error?: string | null; onConfirm: () => void; onClose: () => void; children: ReactNode
+}) {
+  return (
+    <Modal size="sm" onClose={onClose} title={title} footer={<>
+      <button type="button" data-autofocus onClick={onClose} className="btn">{keep}</button>
+      <button type="button" onClick={onConfirm} disabled={isPending} className="btn btn-danger">{icon}{action}</button>
+    </>}>
+      <p>{children}</p>
+      {error && <Notice tone="alert" role="alert" className="mt-4">{error}</Notice>}
+    </Modal>
+  )
+}
+
+function MoveForm({ row, doctors, closures, isPending, onSave, onClose }: {
+  row: Appointment; doctors: [number, string][]; closures?: ClinicClosures; isPending: boolean
+  onSave: (to: AppointmentMove) => void; onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const before = `${dayOf(row)}T${clock(row.appointment_time)}`
+  const [time, setTime] = useState(before)
+  const [doctorId, setDoctorId] = useState(String(row.doctor_id))
+  const closed = time !== before ? closureReason(closures, time.slice(0, 10)) : null
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!closed) onSave({ ...(time !== before && { appointment_time: `${time}:00` }), ...(doctorId !== String(row.doctor_id) && { doctor_id: Number(doctorId) }) })
+  }
+  return (
+    <form onSubmit={submit} className="my-4 grid gap-3.5 border-y border-line py-4 sm:grid-cols-2">
+      <Field label={t('appointments.dateTimeField')} required error={closed && `Clinic closed: ${closed}. Choose another date.`}>
+        <input type="datetime-local" autoFocus className="input" value={time} onChange={event => setTime(event.target.value)} />
+      </Field>
+      <Field label={t('appointments.doctor')} required hint={hasStarted(row) ? 'The consultation has started, so the doctor stays the same.' : undefined}>
+        <select className="input" disabled={hasStarted(row)} value={doctorId} onChange={event => setDoctorId(event.target.value)}>{doctors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
+      </Field>
+      <div className="flex justify-end gap-2 sm:col-span-2">
+        <button type="button" onClick={onClose} className="btn btn-quiet">{t('common.cancel')}</button>
+        <button type="submit" disabled={isPending || !!closed || (time === before && doctorId === String(row.doctor_id))} className="btn">{Icons.check}Move appointment</button>
+      </div>
+    </form>
+  )
+}
+
+function AppointmentDialog({ id, listed, desk, doctors, statuses, closures, onClose }: {
+  id: number; listed?: Appointment; desk: Desk; doctors: [number, string][]; statuses: Choices<AppointmentStatusConfig>; closures?: ClinicClosures; onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const details = useAppointment(id)
+  const save = useUpdateAppointment()
+  const move = useMoveAppointment()
+  const remove = useDeleteAppointment()
+  const [isMoving, setIsMoving] = useState(false)
+  const [asking, setAsking] = useState<string | null>(null)
+
+  if (!details.data) return (
+    <Modal onClose={onClose} title={t('appointments.detailsTitle')}>
+      {details.isError
+        ? <Notice tone="warn" role="alert">{t('appointments.couldNotLoad')} <button type="button" className="link" onClick={() => void details.refetch()}>Try again</button></Notice>
+        : <Loading rows={4} className="px-0" />}
+    </Modal>
+  )
+
+  // Only the list says whether a consultation was already started.
+  const row: Appointment = { ...details.data, encounter_id: details.data.encounter_id ?? listed?.encounter_id, encounter_status: details.data.encounter_status ?? listed?.encounter_status }
+  const name = patientName(row.patient, `Patient ${row.patient_id}`)
+  const when = `${fmtDay(row.appointment_time)}, ${clock(row.appointment_time)}`
+  const isFinal = FINAL.includes(row.status)
+  const canChange = desk.manages && !isFinal
+  const { bills } = desk, bill = bills.billOf(row)
+  const checkIn = canCheckIn(row, desk)
+  const isDeleting = asking === 'delete'
+  const status = save.isPending || (save.isSuccess && details.isFetching) ? save.variables.data.status : row.status
+
+  const change = async (patch: Partial<AppointmentInput>, done?: string) => {
+    try {
+      // At first the dialog shows the copy from the list. What is saved here replaces the appointment, so take the newest.
+      const latest = details.isPlaceholderData ? (await details.refetch({ cancelRefetch: false, throwOnError: true })).data ?? row : row
+      await save.mutateAsync({
+        id: row.id,
+        data: {
+          patient_id: latest.patient_id,
+          doctor_id: latest.doctor_id,
+          appointment_type_id: latest.appointment_type_id ?? latest.appointment_type?.id ?? null,
+          appointment_time: latest.appointment_time,
+          status: latest.status,
+          ...patch,
+        },
+      })
+      if (done) toast.success(done)
+      setAsking(null)
+    } catch { /* shown in the dialog */ }
+  }
+  const moveTo = async (to: AppointmentMove) => {
+    try {
+      const moved = await move.mutateAsync({ id: row.id, ...to })
+      toast.success(`Appointment moved to ${doctorName(moved.doctor)}, ${fmtDay(moved.appointment_time)}, ${clock(moved.appointment_time)}`)
+      setIsMoving(false)
+    } catch { /* shown in the dialog */ }
+  }
+  const confirm = async () => {
+    if (!isDeleting) { void change({ status: asking! }, asking === 'Cancelled' ? 'Appointment cancelled' : undefined); return }
+    try {
+      await remove.mutateAsync(row.id)
+      toast.success('Appointment deleted')
+      onClose()
+    } catch { /* shown in the dialog */ }
+  }
+  const ask = (what: string) => { save.reset(); move.reset(); remove.reset(); setAsking(what) }
+  const saveError = save.isError ? problem(save.error, 'Could not save the change. Try again.') : null
+  const moveError = move.isError ? errorText(move.error, 'The appointment was not moved.') : null
+  const deleteError = remove.isError ? problem(remove.error, 'Could not delete the appointment. Try again.') : null
+
+  return (
+    <Modal onClose={onClose} title={name} keepOpen={isMoving}
+      sub={<>{[ageSex(row.patient), row.patient?.dob ? `born ${fmtDate(row.patient.dob)}` : 'date of birth not recorded'].filter(Boolean).join(', ')}{row.patient?.contact_number && <>, <a className="link" href={`tel:${row.patient.contact_number}`}>{row.patient.contact_number}</a></>}</>}
+      footer={<>
+        {canChange && <button type="button" onClick={() => ask('delete')} className="btn btn-danger md:mr-auto md:!px-2.5">{Icons.trash}{t('common.delete')}</button>}
+        {canChange && <button type="button" onClick={() => ask('Cancelled')} className="btn md:!px-2.5">{Icons.ban}Cancel appointment</button>}
+        {isOver(row) || !desk.clinical
+          ? <Link to={isOver(row) ? consultationPath(row) : `/patients/${row.patient_id}`} className="btn md:!px-2.5" aria-label={`Open the chart of ${name}`}>{Icons.clipboard}Chart</Link>
+          : <Link to={consultationPath(row)} className={cn('btn md:!px-2.5', !checkIn && 'btn-primary')} aria-label={row.encounter_id ? 'Resume consultation' : 'Start consultation'}>{Icons.stethoscope}{row.encounter_id ? 'Resume' : 'Start'}</Link>}
+        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} className="btn btn-primary md:!px-2.5">{Icons.userCheck}Check in</button>}
+      </>}>
+      <dl className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 [&>dt]:text-mute">
+        <dt>{t('appointments.dateTime')}</dt>
+        <dd className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-semibold">{when}</span>{canChange && !isMoving && <button type="button" onClick={() => { save.reset(); move.reset(); setIsMoving(true) }} className="btn btn-sm">{Icons.calendar}Move</button>}</dd>
+        <dt>{t('appointments.doctor')}</dt><dd>{doctorName(row.doctor)}</dd>
+        <dt>{t('appointments.type')}</dt><dd>{row.appointment_type?.name || t('appointments.general')}</dd>
+        {row.token_number && <><dt>Token</dt><dd className="tabular-nums">{row.token_number}</dd></>}
+        {bills.state !== 'hidden' && <>
+          <dt>Bill</dt>
+          <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {bill ? <BillSign bill={bill} /> : <span className={bills.state === 'failed' ? 'text-warn' : 'text-mute'}>{{ loading: 'Checking…', failed: 'Could not load bills', ready: 'None found', hidden: '' }[bills.state]}</span>}
+            {bills.canBill && bill && !isPaid(bill) && <button type="button" onClick={() => bills.collect(bill, row)} className="btn btn-sm">{Icons.rupee}Collect payment</button>}
+            {bills.canBill && bills.state === 'ready' && <button type="button" onClick={() => bills.create(row)} className={cn('btn btn-sm', bill && 'btn-quiet')}>{Icons.billing}{bill ? 'Create another bill' : 'Create bill'}</button>}
+          </dd>
+        </>}
+      </dl>
+
+      {isMoving && <MoveForm row={row} doctors={doctors} closures={closures} isPending={move.isPending} onClose={() => { move.reset(); setIsMoving(false) }} onSave={to => void moveTo(to)} />}
+      {!asking && moveError && <Notice tone="alert" role="alert" className="mb-4">{moveError}</Notice>}
+
+      {!desk.manages ? <p className="mt-4"><VisitStatus status={row.status} /></p> : statuses.isError ? <LoadError what="statuses" onRetry={() => void statuses.refetch()} className="mx-0 mt-4 mb-0" /> : (
+        <Field label={t('settings.colStatus')} className="mt-4" hint={isFinal ? 'A finished or cancelled appointment can no longer be changed.' : undefined}>
+          <select disabled={isFinal || save.isPending} className="input" value={status}
+            onChange={event => { if (FINAL.includes(event.target.value)) ask(event.target.value); else void change({ status: event.target.value }) }}>
+            {[...new Set([status, ...(statuses.data?.map(item => item.name) ?? [])])].map(item => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </Field>
+      )}
+      {!asking && saveError && <Notice tone="alert" role="alert" className="mt-4">{saveError}</Notice>}
+      {desk.failed?.id === row.id && <Notice tone="alert" role="alert" className="mt-4">{desk.failed.message}</Notice>}
+
+      {asking && (
+        <ConfirmDialog title={isDeleting ? t('appointments.deletePrompt') : asking === 'Cancelled' ? 'Cancel this appointment?' : `Mark as ${asking}?`}
+          action={isDeleting ? t('common.delete') : asking === 'Cancelled' ? 'Cancel appointment' : `Mark as ${asking}`} icon={isDeleting ? Icons.trash : asking === 'Cancelled' ? Icons.ban : undefined} keep="Keep as it is"
+          isPending={save.isPending || remove.isPending} error={isDeleting ? deleteError : saveError} onConfirm={() => void confirm()} onClose={() => setAsking(null)}>
+          {name}, {when}. {isDeleting ? 'It is removed for good. To keep a record, cancel it instead.' : 'This cannot be changed afterwards.'}
+        </ConfirmDialog>
+      )}
+    </Modal>
+  )
+}
+
+// ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function AppointmentsPage() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { data: me } = useMe()
+  const now = useNow()
+  const today = localDate(now)
+  const [searchParams, setSearchParams] = useSearchParams()
 
-  // Calendar View: 'day' (Default for doctor), 'week', 'month'
-  const [viewMode, setViewMode] = useState<CalendarViewMode>('day')
-  const [selectedDate, setSelectedDate] = useState<string>(() => localDate())
+  const [view, setView] = useState<CalendarView>('day')
+  const [selectedDate, setSelectedDate] = useState(() => localDate())
+  const [pickedDoctor, setPickedDoctor] = useState<number | null>(null)
+  const [booking, setBooking] = useState<{ isWalkin: boolean; date?: string; time?: string; doctorId?: number } | null>(null)
+  const [openId, setOpenId] = useState<number | null>(null)
+  const [checkInError, setCheckInError] = useState<Desk['failed']>(null)
 
-  // Modal controls
-  const [showForm, setShowForm] = useState(false)
-  const [bookingError, setBookingError] = useState('')
-  const { data: closures } = useClinicClosures()
-  const selectedClosure = closureReason(closures, selectedDate)
-  const [billApptId, setBillApptId] = useState<number | null>(null)
-  const [payingInvoice, setPayingInvoice] = useState<number | null>(null)
-  const [form, setForm] = useState<ScheduleForm>({
-    patient_id: '',
-    doctor_id: '',
-    appointment_type_id: '',
-    appointment_time: '',
-    status: 'Scheduled',
-  })
-  const [selectedAppointmentId, setSelectedAppointmentId] = useState<number | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
-  const [showCreatePatient, setShowCreatePatient] = useState(false)
-  const [patientForm, setPatientForm] = useState<NewPatientForm>(EMPTY_PATIENT_FORM)
+  const weekDays = useMemo(() => daysFromMonday(midnight(selectedDate), 7), [selectedDate])
+  const monthDays = useMemo(() => getMonthDays(selectedDate), [selectedDate])
+  const days = view === 'month' ? monthDays : weekDays
+  const range = view === 'day' ? { appointment_date: selectedDate } : { start_date: days[0], end_date: days[days.length - 1] }
 
-  // Compute week and month boundaries
-  const weekRange = useMemo(() => getWeekDays(selectedDate), [selectedDate])
-  const monthRange = useMemo(() => getMonthDays(selectedDate), [selectedDate])
+  const canBook = can(me, 'manage_appointments') && can(me, 'view_patients')
 
-  // Determine query parameters based on viewMode
-  const queryParams = useMemo(() => {
-    if (viewMode === 'day') {
-      return { appointment_date: selectedDate }
-    }
-    if (viewMode === 'week') {
-      return { start_date: weekRange.start, end_date: weekRange.end }
-    }
-    return { start_date: monthRange.start, end_date: monthRange.end }
-  }, [viewMode, selectedDate, weekRange, monthRange])
+  const settings = useSettings()
+  const closures = useClinicClosures()
+  const statuses = useAppointmentStatuses()
+  const types = useAppointmentTypes()
+  const doctors = useDoctors()
+  const appointments = useAppointments(range)
+  const bills = useBillDesk({ start: range.start_date || selectedDate, end: range.end_date || selectedDate, oneDay: view === 'day' })
 
-  useEffect(() => {
-    const tm = setTimeout(() => setDebouncedSearch(searchQuery), 300)
-    return () => clearTimeout(tm)
-  }, [searchQuery])
+  const checkIn = useUpdateAppointmentStatus()
+  const moving = useMoveAppointment()
+  const lastMove = useRef<Id | null>(null)
 
-  // Queries & Mutations
-  const { data: settings, isLoading: loadingSettings } = useSettings()
-  const { data: statuses } = useAppointmentStatuses()
-  const { data: types } = useAppointmentTypes()
-  const { data: appointments, isLoading: loadingAppointments } = useAppointments(queryParams)
-  const { data: patients, isFetching: loadingPatients } = usePatients(debouncedSearch)
-  const { data: doctors } = useDoctors()
-  const { data: appointmentDetails, isLoading: loadingDetails } = useAppointment(selectedAppointmentId)
-  const { data: invoices } = useInvoices(undefined, queryParams.start_date || selectedDate, queryParams.end_date || selectedDate)
+  const slots = useMemo(() => generateTimeSlots(settings.data?.start_time, settings.data?.end_time, settings.data?.slot_duration_minutes), [settings.data])
+  const minutes = parseInt(settings.data?.slot_duration_minutes ?? '', 10) || 30
 
-  const createInvoice = useCreateInvoice()
-  const updateInvoiceStatus = useUpdateInvoiceStatus()
-  const create = useCreateAppointment()
-  const createPatientMut = useCreatePatient()
-  const updateAppt = useUpdateAppointment()
-  const remove = useDeleteAppointment()
+  const all = useMemo(() => (appointments.data ?? []).filter(row => row.appointment_time), [appointments.data])
+  // Everyone who can be booked, and anyone who still has appointments here.
+  const doctorNames = useMemo(() => [...new Map([
+    ...(doctors.data ?? []).map(doctor => [doctor.id, doctorName(doctor)] as const),
+    ...all.filter(row => !doctors.data?.some(doctor => doctor.id === row.doctor_id)).map(row => [row.doctor_id, doctorName(row.doctor)] as const),
+  ])], [doctors.data, all])
+  const doctorId = doctorNames.some(([id]) => id === pickedDoctor) ? pickedDoctor : null
+  const rows = useMemo(() => doctorId ? all.filter(row => row.doctor_id === doctorId) : all, [all, doctorId])
+  const byDay = useMemo(() => rows.reduce((map, row) => map.set(dayOf(row), [...(map.get(dayOf(row)) ?? []), row]), new Map<string, Appointment[]>()), [rows])
+  const rowsOn = (day: string) => byDay.get(day) ?? []
+  const withDoctor = !doctorId && doctorNames.length > 1
 
-  const isSelectedApptUneditable =
-    appointmentDetails && ['No Show', 'Completed', 'Cancelled'].includes(appointmentDetails.status)
+  // Without opening hours and doctors nobody knows the lines of the calendar. Drawing half of them first made it jump.
+  const isFrameless = view !== 'month' && (settings.isPending || doctors.isPending)
+  const isPending = appointments.isPending || isFrameless
 
-  // Slots for Day view
-  const timeSlots = useMemo(
-    () => generateTimeSlots(settings?.start_time, settings?.end_time, settings?.slot_duration_minutes),
-    [settings]
-  )
+  // ── Doing things ──
 
-  // Group appointments by time (HH:MM) for Day view
-  const appointmentsByTime = useMemo(() => {
-    const map: Record<string, Appointment[]> = {}
-    if (appointments) {
-      appointments.forEach((a) => {
-        if (a.appointment_time) {
-          const parts = a.appointment_time.split('T')
-          if (parts.length > 1) {
-            const datePart = parts[0]
-            if (datePart === selectedDate) {
-              const ts = parts[1].substring(0, 5)
-              if (!map[ts]) map[ts] = []
-              map[ts].push(a)
-            }
-          }
-        }
+  const desk: Desk = {
+    now,
+    canBook: canBook && !isPending,
+    manages: can(me, 'manage_appointments'),
+    clinical: can(me, 'manage_clinical') && !atFrontDesk(me),
+    bills,
+    open: id => { setCheckInError(null); setOpenId(id) },
+    checkIn: row => {
+      setCheckInError(null)
+      checkIn.mutate({ id: row.id, status: 'Waiting' }, {
+        onError: error => setCheckInError({ id: row.id, message: problem(error, 'Could not check in. Try again.') }),
       })
-    }
-    return map
-  }, [appointments, selectedDate])
+    },
+    failed: checkInError,
+  }
 
-  // Group appointments by date (YYYY-MM-DD) for Week and Month views
-  const appointmentsByDay = useMemo(() => {
-    const map: Record<string, Appointment[]> = {}
-    if (appointments) {
-      appointments.forEach((a) => {
-        if (a.appointment_time) {
-          const dStr = a.appointment_time.split('T')[0]
-          if (!map[dStr]) map[dStr] = []
-          map[dStr].push(a)
-        }
-      })
-    }
-    return map
-  }, [appointments])
-
-  // Actions
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    const closed = closureReason(closures, form.appointment_time.slice(0, 10))
-    if (closed) { setBookingError(`Clinic closed: ${closed}. Choose another date.`); return }
-    setBookingError('')
+  /** After a drag. No question first: it can be undone, and no message goes to the patient. */
+  const move = async (row: Appointment, to: AppointmentMove, isUndo = false) => {
+    const name = patientName(row.patient, `Patient ${row.patient_id}`)
+    if (lastMove.current) toast.dismiss(lastMove.current)
     try {
-    await create.mutateAsync({
-      patient_id: Number(form.patient_id),
-      doctor_id: Number(form.doctor_id),
-      appointment_type_id: Number(form.appointment_type_id),
-      appointment_time: form.appointment_time + (form.appointment_time.length === 16 ? ':00' : ''),
-      status: form.status,
-    })
-    resetScheduleForm()
+      const moved = await moving.mutateAsync({ id: row.id, ...to })
+      const back = { ...(to.doctor_id !== undefined && { doctor_id: row.doctor_id }), ...(to.appointment_time !== undefined && { appointment_time: row.appointment_time }) }
+      lastMove.current = toast.success(<span>{name} {isUndo ? 'is back with' : 'moved to'} {doctorName(moved.doctor)}, {clock(moved.appointment_time)}. {!isUndo && <button type="button" className="link" onClick={() => void move(row, back, true)}>Undo</button>}</span>, { autoClose: 8000 })
     } catch (error) {
-      setBookingError(isAxiosError(error) ? error.response?.data?.detail || 'Unable to book appointment.' : 'Unable to book appointment.')
+      lastMove.current = toast.error(errorText(error, `${name} was not moved.`), { autoClose: 8000 })
     }
   }
 
-  const handleCreatePatient = async (e: FormEvent) => {
-    e.preventDefault()
-    try {
-      await createPatientMut.mutateAsync(patientForm)
-      setSearchQuery(patientForm.contact_number)
-      setShowCreatePatient(false)
-      setPatientForm(EMPTY_PATIENT_FORM)
-    } catch (err) {
-      console.error('Failed to create patient', err)
+  // The "New" menu and the Today page link here with ?action=book or ?action=walkin, optionally with &patient_id=.
+  const action = searchParams.get('action')
+  const opened = booking ?? (action === 'walkin' || action === 'book' ? { isWalkin: action === 'walkin' } : null)
+  const closeBooking = () => {
+    setBooking(null)
+    if (action) setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      next.delete('action')
+      next.delete('patient_id')
+      return next
+    }, { replace: true })
+  }
+  const suggestBooking = (start: NonNullable<typeof opened>): BookingForm => {
+    if (start.isWalkin) {
+      const type = types.data?.find(item => item.name.toLowerCase().includes('walk')) ?? types.data?.[0]
+      return { doctor_id: String(doctorId ?? doctors.data?.[0]?.id ?? ''), appointment_type_id: String(type?.id ?? ''), appointment_time: `${today}T${clock(now)}`, status: 'Waiting' }
     }
+    const date = start.date ?? selectedDate
+    const doctor = start.doctorId ?? doctorId ?? (doctors.data?.length === 1 ? doctors.data[0].id : undefined)
+    const from = date === today ? clock(now) : '09:00'
+    const taken = all.filter(row => row.doctor_id === doctor && dayOf(row) === date && !isMissed(row)).map(row => clock(row.appointment_time))
+    const time = start.time ?? slots.find(slot => slot >= from && !taken.includes(slot)) ?? from
+    return { doctor_id: String(doctor ?? ''), appointment_type_id: '', appointment_time: `${date}T${time}`, status: 'Scheduled' }
   }
 
-  const resetScheduleForm = () => {
-    setForm({
-      patient_id: '',
-      doctor_id: '',
-      appointment_type_id: '',
-      appointment_time: '',
-      status: 'Scheduled',
+  const step = (delta: number) => {
+    const date = midnight(selectedDate)
+    if (view === 'month') {
+      const lastDay = new Date(date.getFullYear(), date.getMonth() + delta + 1, 0).getDate()
+      date.setMonth(date.getMonth() + delta, Math.min(date.getDate(), lastDay))
+    } else date.setDate(date.getDate() + delta * (view === 'week' ? 7 : 1))
+    setSelectedDate(localDate(date))
+  }
+  const openDay = (day: string) => { setSelectedDate(day); setView('day') }
+
+  // ── What to show ──
+
+  const closedToday = closureReason(closures.data, selectedDate)
+  // The week around the day is fetched quietly. Its other days, and the week view, then open at once.
+  const hasDay = view === 'day' && appointments.isSuccess
+  const weekStart = weekDays[0], weekEnd = weekDays[6]
+  useEffect(() => {
+    if (!hasDay) return
+    const week = { start_date: weekStart, end_date: weekEnd }
+    void queryClient.prefetchQuery({ queryKey: ['appointments', week], queryFn: () => getAppointments(week) })
+  }, [hasDay, weekStart, weekEnd, queryClient])
+  const counted = view === 'day' ? rows : days.filter(day => view === 'week' || day.slice(0, 7) === selectedDate.slice(0, 7)).flatMap(rowsOn)
+  const countAt = (stage: ReturnType<typeof stageOf>) => counted.filter(row => stageOf(row) === stage).length
+  const summary = isPending || appointments.isError ? ' ' : [
+    t('appointments.count', { count: counted.length }),
+    view === 'day' && countAt('waiting') > 0 && `${countAt('waiting')} waiting`,
+    view === 'day' && countAt('consulting') > 0 && `${countAt('consulting')} with doctor`,
+  ].filter(Boolean).join(', ')
+  const heading = view === 'day' ? fmtDay(selectedDate) : view === 'week' ? `${fmtShortDate(weekDays[0])} to ${fmtDate(weekDays[6])}` : inWords(selectedDate, { month: 'long', year: 'numeric' })
+  const showsToday = view === 'day' ? selectedDate === today : view === 'week' ? weekDays.includes(today) : selectedDate.slice(0, 7) === today.slice(0, 7)
+
+  const doctorColumns = (): Column[] => {
+    const shown = doctorId ? doctorNames.filter(([id]) => id === doctorId)
+      : doctorNames.filter(([id]) => rows.some(row => row.doctor_id === id) || doctors.data?.find(doctor => doctor.id === id)?.is_active !== false)
+    const column = { date: selectedDate, closed: closedToday }
+    if (!shown.length) return [{ ...column, key: 'all', name: fmtDay(selectedDate), head: t('appointments.title'), rows }]
+    return shown.map(([id, name]) => {
+      const own = rows.filter(row => row.doctor_id === id)
+      return { ...column, key: String(id), doctorId: id, name, rows: own, takes: doctors.data?.some(doctor => doctor.id === id && doctor.is_active !== false), head: <span className="block px-1.5 py-1"><span className="block truncate font-semibold">{name}</span><span className="text-mute">{isPending ? <span className="skeleton mt-1 h-3 w-14" /> : `${own.length} booked`}</span></span> }
     })
-    setSearchQuery('')
-    setSelectedPatient(null)
-    setShowCreatePatient(false)
-    setShowForm(false)
   }
-
-  const getStatusColor = (statusName: string): string => {
-    const s = statuses?.find((st) => st.name === statusName)
-    return s?.color || '#059669'
-  }
-
-  const adjustDate = (delta: number) => {
-    const d = new Date(selectedDate + 'T00:00:00')
-    if (viewMode === 'day') {
-      d.setDate(d.getDate() + delta)
-    } else if (viewMode === 'week') {
-      d.setDate(d.getDate() + delta * 7)
-    } else if (viewMode === 'month') {
-      d.setMonth(d.getMonth() + delta)
+  const dayColumns = (): Column[] => weekDays.map(day => {
+    const closed = closureReason(closures.data, day), count = rowsOn(day).length
+    return {
+      key: day, date: day, doctorId: doctorId ?? undefined, name: fmtDay(day), closed, rows: rowsOn(day),
+      head: (
+        <button type="button" onClick={() => openDay(day)} title={closed ? `Closed: ${closed}` : undefined} aria-current={day === today ? 'date' : undefined} className="block w-full rounded-md px-1.5 py-1 text-left hover:bg-pen-tint">
+          <span className={cn('block truncate font-semibold', day === today && 'text-pen')}><span className="sr-only">Open </span>{inWords(day, { weekday: 'short', day: 'numeric' })}{day === today && ', today'}</span>
+          {closed && <span className="block truncate text-warn">Closed: {closed}</span>}
+          {(count > 0 || !closed) && <span className="block text-mute">{isPending ? <span className="skeleton mt-1 mb-0.5 h-3 w-12" /> : `${count} booked`}</span>}
+        </button>
+      ),
     }
-    setSelectedDate(localDate(d))
-  }
+  })
+  const book = (date: string, time?: string, doctor?: number) => setBooking({ isWalkin: false, date, time, doctorId: doctor })
 
-  const handleTimeSlotClick = (time: string, dateStr: string = selectedDate) => {
-    const closed = closureReason(closures, dateStr)
-    if (closed) { setBookingError(`Clinic closed on ${dateStr}: ${closed}. Choose another date.`); return }
-    setBookingError('')
-    setForm((f) => ({ ...f, appointment_time: `${dateStr}T${time}` }))
-    setShowForm(true)
+  const calendar = () => {
+    const frame = <div className="h-[max(380px,calc(100dvh-280px))] overflow-hidden border-t border-line"><Loading shape="table" rows={9} label={t('appointments.loadingSchedule')} /></div>
+    if (view === 'month') return <MonthGrid isLoading={isPending} days={monthDays} selected={selectedDate} today={today} rowsOn={rowsOn} closures={closures.data} onPick={openDay} />
+    if (view === 'week') return isFrameless ? frame : (
+      <>
+        <TimeGrid key={weekDays[0]} week isLoading={isPending} label={heading} columns={dayColumns()} slots={slots} minutes={minutes} withDoctor={withDoctor} desk={desk} onBook={book} />
+        <div className="border-t border-line md:hidden">
+          {weekDays.map(day => {
+            const closed = closureReason(closures.data, day)
+            return (
+              <section key={day}>
+                <h3 className="flex flex-wrap gap-x-3 bg-well px-4 py-2.5"><button type="button" onClick={() => openDay(day)} className="link">{fmtDay(day)}{day === today && ', today'}</button>{closed && <span className="font-normal text-warn">Closed: {closed}</span>}</h3>
+                {isPending ? <Loading rows={1} /> : rowsOn(day).length ? <DayList rows={rowsOn(day)} desk={desk} isToday={day === today} withDoctor={withDoctor} /> : <p className="px-4 py-3 text-mute">No appointments</p>}
+              </section>
+            )
+          })}
+        </div>
+      </>
+    )
+    return (
+      <>
+        <div role="group" aria-label="Days of this week" className="grid grid-cols-7 gap-1 border-t border-line p-1.5">
+          {weekDays.map(day => {
+            const closed = closureReason(closures.data, day)
+            return (
+              <button key={day} type="button" aria-pressed={day === selectedDate} onClick={() => setSelectedDate(day)} title={closed ? `Closed: ${closed}` : undefined}
+                className="flex min-w-0 flex-wrap items-baseline justify-center gap-x-1.5 rounded-md px-1 py-1.5 text-sm text-mute hover:bg-well aria-pressed:bg-pen-tint aria-pressed:font-semibold aria-pressed:text-pen max-md:flex-col max-md:flex-nowrap max-md:items-center">
+                <span aria-hidden="true">{day === today ? t('appointments.today') : inWords(day, { weekday: 'short' })}</span>
+                <span aria-hidden="true" className="text-md tabular-nums">{Number(day.slice(8))}</span>
+                <span className="sr-only">{fmtDay(day)}</span>
+                {closed && <span className="text-xs font-normal text-warn">Closed</span>}
+              </button>
+            )
+          })}
+        </div>
+        {isFrameless ? frame : !slots.length && !rows.length && !isPending ? <Empty title="No appointments on this day" className="border-t border-line" /> : <>
+          <TimeGrid key={`${selectedDate}-${doctorId}`} isLoading={isPending} label={heading} columns={doctorColumns()} slots={slots} minutes={minutes} desk={desk} onBook={book} onMove={desk.manages && !isPending ? move : undefined} />
+          <div className="border-t border-line md:hidden">
+            {isPending ? <Loading shape="list" rows={6} /> : rows.length ? <DayList rows={rows} desk={desk} isToday={selectedDate === today} withDoctor={withDoctor} /> : <Empty title="No appointments on this day" />}
+          </div>
+        </>}
+      </>
+    )
   }
-
-  // Quick Walk-in action (Section 31)
-  const handleQuickWalkin = () => {
-    const now = new Date()
-    const hh = String(now.getHours()).padStart(2, '0')
-    const mm = String(now.getMinutes()).padStart(2, '0')
-    const walkinType = types?.find((t) => t.name.toLowerCase().includes('walk'))
-    setForm({
-      patient_id: '',
-      doctor_id: doctors?.[0]?.id ? String(doctors[0].id) : '',
-      appointment_type_id: walkinType ? String(walkinType.id) : types?.[0]?.id ? String(types[0].id) : '',
-      appointment_time: `${localDate(now)}T${hh}:${mm}`,
-      status: 'Arrived',
-    })
-    setShowForm(true)
-  }
-
-  const totalAppts = appointments?.length || 0
 
   return (
-    <div className="min-h-full bg-slate-50/60 p-4 md:p-6 lg:p-8 space-y-6">
-      {/* ── Header & Navigation Bar (Section 7 & 31) ─────────────────────── */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-white via-slate-50/50 to-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-        {/* Left: Title & Date Info */}
-        <div className="flex items-center gap-3.5">
-          <div className="size-11 rounded-xl badge-icon-emerald flex items-center justify-center shrink-0">
-            {Icons.calendar}
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-                {t('appointments.title')}
-              </h1>
-              {totalAppts > 0 && (
-                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  {totalAppts} {totalAppts === 1 ? 'visit' : 'visits'}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 text-xs text-slate-500 font-medium mt-0.5">
-              {viewMode === 'day' && <span>{formatLongDate(selectedDate)}</span>}
-              {viewMode === 'week' && (
-                <span>
-                  {formatLongDate(weekRange.start)} – {formatLongDate(weekRange.end)}
-                </span>
-              )}
-              {viewMode === 'month' && <span>{monthRange.monthLabel}</span>}
-              {isToday(selectedDate) && viewMode === 'day' && (
-                <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
-                  Today
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+    <div className="page">
+      <PageHead title={t('appointments.title')} sub={summary}>
+        {can(me, 'view_appointments') && <Link to="/admin-appointments" className="btn btn-quiet">{Icons.calendar}Next 3 months</Link>}
+        {canBook && <button type="button" onClick={() => setBooking({ isWalkin: true })} className="btn">{Icons.walkIn}Add walk-in</button>}
+        {canBook && <button type="button" onClick={() => book(selectedDate)} className="btn btn-primary">{Icons.calendarPlus}{t('appointments.scheduleAppointment')}</button>}
+      </PageHead>
 
-        {/* Center: View Switcher (Day / Week / Month) */}
-        <div className="flex items-center bg-slate-100/90 p-1 rounded-xl border border-slate-200/80 self-start md:self-auto shadow-2xs">
-          {(['day', 'week', 'month'] as CalendarViewMode[]).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => setViewMode(mode)}
-              className={cn(
-                'px-4 py-1.5 rounded-lg text-xs font-bold capitalize transition-all cursor-pointer',
-                viewMode === mode
-                  ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-xs font-extrabold'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              {mode}
-            </button>
-          ))}
-        </div>
-
-        {/* Right: Date navigator & Actions */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          {/* Navigator buttons */}
-          <div className="flex items-center bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-            <button
-              onClick={() => adjustDate(-1)}
-              title="Previous"
-              className="px-3 py-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 text-sm font-bold border-r border-slate-200 cursor-pointer"
-            >
-              ‹
-            </button>
-            {viewMode === 'day' ? (
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="px-3 py-1.5 text-xs font-bold text-slate-800 bg-transparent outline-none cursor-pointer"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSelectedDate(localDate())}
-                className="px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {viewMode === 'week' ? 'Week View' : 'Month View'}
-              </button>
+      <section className="sheet" aria-label="Calendar">
+        <header className="sheet-head">
+          <div className="flex min-w-0 items-center gap-1 max-md:w-full">
+            <button type="button" onClick={() => step(-1)} className="btn btn-quiet btn-icon -ml-2" aria-label={`Previous ${view}`} data-tip={`Previous ${view}`}>{Icons.chevronLeft}</button>
+            <button type="button" onClick={() => step(1)} className="btn btn-quiet btn-icon" aria-label={`Next ${view}`} data-tip={`Next ${view}`}>{Icons.chevronRight}</button>
+            <h2 aria-live="polite" className="ml-1 min-w-0">{heading}</h2>
+            {!showsToday && <button type="button" onClick={() => setSelectedDate(today)} className="btn btn-sm ml-2 max-md:ml-auto">{Icons.today}{t('appointments.today')}</button>}
+          </div>
+          <div className="sheet-actions max-md:flex-wrap">
+            <input type="date" aria-label="Go to a date" value={selectedDate} onChange={event => setSelectedDate(event.target.value || today)} className="input !w-auto max-md:flex-1" />
+            {doctors.isPending && <span aria-hidden="true" className="skeleton h-[38px] w-[132px] max-md:hidden" />}
+            {doctorNames.length > 1 && !doctors.isPending && (
+              <select aria-label={t('appointments.doctor')} value={doctorId ?? ''} onChange={event => setPickedDoctor(Number(event.target.value) || null)} className="input !w-auto max-md:flex-1">
+                <option value="">All doctors</option>
+                {doctorNames.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
             )}
-            <button
-              onClick={() => adjustDate(1)}
-              title="Next"
-              className="px-3 py-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 text-sm font-bold border-l border-slate-200 cursor-pointer"
-            >
-              ›
-            </button>
-            <button
-              onClick={() => setSelectedDate(localDate())}
-              className="px-3 py-1.5 text-[11px] font-extrabold text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 border-l border-slate-200 uppercase tracking-wide cursor-pointer"
-            >
-              Today
-            </button>
-          </div>
-
-          {/* Quick Walk-in action (Section 31) */}
-          <button
-            type="button"
-            onClick={handleQuickWalkin}
-            className="btn btn-secondary text-xs px-3.5 py-1.5 bg-gradient-to-r from-amber-50 to-amber-100/90 text-amber-900 border border-amber-300 hover:from-amber-100 hover:to-amber-200 font-bold flex items-center gap-1.5 shadow-2xs"
-            title="Fast register a walk-in patient"
-          >
-            {Icons.plus}
-            <span>Walk-in</span>
-          </button>
-
-          {/* New Scheduled Appointment CTA */}
-          <button
-            type="button"
-            onClick={() => handleTimeSlotClick('09:00')}
-            className="btn btn-primary text-xs px-3.5 py-1.5 font-bold flex items-center gap-1.5 shadow-sm shadow-emerald-700/30"
-          >
-            {Icons.plus}
-            <span>{t('appointments.schedule')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ── Loading schedule bar ────────────────────────────────────────── */}
-      {selectedClosure && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Clinic closed: {selectedClosure}. Existing appointments remain visible for rescheduling.</p>}
-      {bookingError && !showForm && <p role="alert" className="text-sm text-red-700">{bookingError}</p>}
-      {(loadingSettings || loadingAppointments) && (
-        <div className="flex items-center gap-2 px-3.5 py-2 bg-white rounded-xl border border-slate-200 shadow-2xs w-fit text-xs text-slate-600">
-          <span className="size-2 rounded-full bg-emerald-600 animate-pulse" />
-          <span>{t('appointments.loadingSchedule')}</span>
-        </div>
-      )}
-
-      {/* ── 1. DAY VIEW (Default for Doctor) ────────────────────────────── */}
-      {viewMode === 'day' && !loadingSettings && settings && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-          {/* Header Row */}
-          <div className="flex bg-slate-900 text-white text-[11px] font-bold uppercase tracking-wider">
-            <div className="w-24 sm:w-28 shrink-0 py-3 text-center border-r border-slate-800 text-slate-400">
-              {t('appointments.time')}
-            </div>
-            <div className="flex-1 py-3 px-4 flex items-center justify-between text-slate-300">
-              <span>{t('appointments.patientSlots')}</span>
-              {totalAppts > 0 && (
-                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  {totalAppts} scheduled today
-                </span>
-              )}
+            <div className="max-md:w-full max-md:[&_.segment]:flex max-md:[&_button]:flex-1">
+              <Segment label="Show" value={view} onChange={setView} items={[{ key: 'day', label: 'Day' }, { key: 'week', label: 'Week' }, { key: 'month', label: 'Month' }]} />
             </div>
           </div>
+        </header>
 
-          {/* Time Slot Rows */}
-          <div className="divide-y divide-slate-100">
-            {timeSlots.map((time) => {
-              const slotApps = appointmentsByTime[time] || []
-              const isHour = time.endsWith(':00')
+        {view === 'day' && closedToday && <Notice tone="warn" role="status" className="mx-5 mb-3">Clinic closed: {closedToday}. Existing appointments remain visible for rescheduling.</Notice>}
+        {closures.isError && <LoadError what="clinic holidays" onRetry={() => void closures.refetch()} className="mb-3" />}
+        {doctors.isError && <LoadError what="the list of doctors" onRetry={() => void doctors.refetch()} className="mb-3" />}
+        {bills.state === 'failed' && <LoadError what="bills" onRetry={bills.retry} className="mb-3" />}
+        {appointments.isError && appointments.data && <LoadError what="the latest changes. This calendar may be out of date" onRetry={() => void appointments.refetch()} className="mb-3" />}
+        {settings.isError && <LoadError what="opening hours, so free times are missing" onRetry={() => void settings.refetch()} className="mb-3" />}
+        {settings.isSuccess && !slots.length && view !== 'month' && <Notice className="mx-5 mb-3">Opening hours are not set, so free times are not shown.</Notice>}
+        {all.length >= API_LIMIT && <Notice tone="warn" role="status" className="mx-5 mb-3">Only the first {API_LIMIT} appointments of this {view} could be loaded. Open a single day to see all of them.</Notice>}
 
-              return (
-                <div
-                  key={time}
-                  className="flex min-h-[76px] hover:bg-slate-50/50 transition-colors group"
-                >
-                  {/* Time gutter */}
-                  <div
-                    className={cn(
-                      'w-24 sm:w-28 shrink-0 flex items-center justify-center font-mono text-xs border-r border-slate-100',
-                      isHour
-                        ? 'bg-slate-900 text-white font-bold'
-                        : 'bg-slate-800/90 text-slate-400 font-medium'
-                    )}
-                  >
-                    {time}
-                  </div>
+        {appointments.isError && !appointments.data ? <LoadError what="appointments" onRetry={() => void appointments.refetch()} />
+          : calendar()}
+      </section>
 
-                  {/* Slot content */}
-                  <div
-                    className="flex-1 p-2.5 sm:p-3 flex flex-wrap items-center gap-3 cursor-default"
-                    onClick={(e) => {
-                      if (e.target === e.currentTarget) handleTimeSlotClick(time)
-                    }}
-                  >
-                    {slotApps.length === 0 ? (
-                      <div
-                        onClick={() => handleTimeSlotClick(time)}
-                        className="flex-1 flex items-center gap-2 py-2 text-xs text-slate-300 hover:text-slate-400 cursor-pointer italic"
-                      >
-                        <span>{t('appointments.available')}</span>
-                        <span className="hidden group-hover:inline-block not-italic text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                          + Book
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        {slotApps.map((a) => {
-                          const sc = getStatusColor(a.status)
-                          const isWalkin =
-                            a.appointment_type?.name?.toLowerCase().includes('walk') ||
-                            a.status === 'Arrived'
-                          const apptInvoice = invoices?.find(
-                            (inv) =>
-                              inv.appointment_id === a.id ||
-                              (inv.patient_id === a.patient_id && !inv.appointment_id)
-                          )
-                          const isPaid = apptInvoice?.status?.toLowerCase() === 'paid'
-
-                          return (
-                            <div
-                              key={a.id}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setSelectedAppointmentId(a.id)
-                              }}
-                              className="w-72 bg-white rounded-xl border border-slate-200/90 p-3 shadow-2xs hover:shadow-md hover:border-slate-300 transition-all cursor-pointer flex flex-col justify-between gap-2.5 relative border-l-4"
-                              style={{ borderLeftColor: sc }}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <Avatar
-                                    first={a.patient?.first_name}
-                                    last={a.patient?.last_name}
-                                    size={32}
-                                    fontSize={11}
-                                  />
-                                  <div className="min-w-0">
-                                    <h4 className="text-xs font-bold text-slate-900 truncate">
-                                      {a.patient?.first_name} {a.patient?.last_name}
-                                    </h4>
-                                    <p className="text-[11px] text-slate-400 truncate">
-                                      Dr. {a.doctor?.username}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-col items-end gap-1 shrink-0">
-                                  <span
-                                    className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase"
-                                    style={{
-                                      backgroundColor: `${sc}15`,
-                                      color: sc,
-                                      border: `1px solid ${sc}30`,
-                                    }}
-                                  >
-                                    {a.status}
-                                  </span>
-                                  {isWalkin && (
-                                    <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded-md bg-amber-100 text-amber-800 border border-amber-200">
-                                      Walk-in
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Card actions & billing */}
-                              <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                                {/* Direct consultation link */}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    navigate(consultationPath(a))
-                                  }}
-                                  className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 hover:underline cursor-pointer"
-                                >
-                                  {Icons.stethoscope}
-                                  <span>Start Consult</span>
-                                </button>
-
-                                {/* Billing badge */}
-                                {apptInvoice ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={cn(
-                                        'text-[10px] font-bold px-2 py-0.5 rounded-md border',
-                                        isPaid
-                                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                          : 'bg-amber-50 text-amber-800 border-amber-200'
-                                      )}
-                                    >
-                                      ₹{apptInvoice.amount} {isPaid ? 'Paid' : 'Due'}
-                                    </span>
-                                    {!isPaid && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          setPayingInvoice(apptInvoice.id)
-                                        }}
-                                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
-                                      >
-                                        Pay
-                                      </button>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setBillApptId(a.id)
-                                    }}
-                                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
-                                  >
-                                    + Bill
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          )
-                        })}
-
-                        <button
-                          type="button"
-                          onClick={() => handleTimeSlotClick(time)}
-                          className="text-xs font-bold text-emerald-700 bg-emerald-50/80 hover:bg-emerald-100 border border-dashed border-emerald-300 px-3 py-1.5 rounded-xl cursor-pointer transition-all"
-                        >
-                          + Add
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
+      {openId && !bills.isOpen && <AppointmentDialog key={openId} id={openId} listed={all.find(row => row.id === openId)} desk={desk} doctors={doctorNames} statuses={statuses} closures={closures.data} onClose={() => setOpenId(null)} />}
+      {opened && canBook && (
+        <BookingDialog key={opened.isWalkin ? 'walkin' : 'book'} isWalkin={opened.isWalkin} suggested={suggestBooking(opened)} presetPatientId={(!booking && Number(searchParams.get('patient_id'))) || undefined}
+          doctors={doctors} types={types} statuses={statuses} closures={closures.data} onClose={closeBooking} />
       )}
-
-      {/* ── 2. WEEK VIEW (Section 7) ────────────────────────────────────── */}
-      {viewMode === 'week' && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-          {/* Week Grid Header */}
-          <div className="grid grid-cols-7 bg-slate-900 text-white border-b border-slate-800 divide-x divide-slate-800 text-center">
-            {weekRange.days.map((dayDate) => {
-              const dStr = localDate(dayDate)
-              const isTodayCol = isToday(dStr)
-              const count = appointmentsByDay[dStr]?.length || 0
-
-              return (
-                <div
-                  key={dStr}
-                  className={cn(
-                    'py-3 px-2',
-                    isTodayCol && 'bg-emerald-950/60 ring-2 ring-emerald-500 inset-0'
-                  )}
-                >
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    {dayDate.toLocaleDateString('en-GB', { weekday: 'short' })}
-                  </p>
-                  <p
-                    className={cn(
-                      'text-sm font-extrabold mt-0.5',
-                      isTodayCol ? 'text-emerald-400' : 'text-slate-100'
-                    )}
-                  >
-                    {dayDate.getDate()} {dayDate.toLocaleDateString('en-GB', { month: 'short' })}
-                  </p>
-                  {count > 0 && (
-                    <span className="inline-block mt-1 text-[10px] font-bold px-2 py-0.2 rounded-full bg-slate-800 text-slate-300">
-                      {count} {count === 1 ? 'visit' : 'visits'}
-                    </span>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          {/* Week Columns Content */}
-          <div className="grid grid-cols-7 divide-x divide-slate-100 min-h-[500px]">
-            {weekRange.days.map((dayDate) => {
-              const dStr = localDate(dayDate)
-              const dayAppts = appointmentsByDay[dStr] || []
-              const isTodayCol = isToday(dStr)
-
-              return (
-                <div
-                  key={dStr}
-                  className={cn(
-                    'p-2.5 flex flex-col justify-between gap-2',
-                    isTodayCol ? 'bg-emerald-50/20' : 'bg-white'
-                  )}
-                >
-                  <div className="space-y-2">
-                    {dayAppts.map((a) => {
-                      const sc = getStatusColor(a.status)
-                      const timeStr = a.appointment_time
-                        ? new Date(a.appointment_time).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : ''
-                      const isWalkin =
-                        a.appointment_type?.name?.toLowerCase().includes('walk') ||
-                        a.status === 'Arrived'
-
-                      return (
-                        <div
-                          key={a.id}
-                          onClick={() => setSelectedAppointmentId(a.id)}
-                          className="bg-white rounded-xl border border-slate-200/90 p-2.5 shadow-2xs hover:shadow-xs hover:border-slate-300 transition-all cursor-pointer border-l-4"
-                          style={{ borderLeftColor: sc }}
-                        >
-                          <div className="flex items-center justify-between text-[11px] mb-1">
-                            <span className="font-mono font-bold text-slate-700">{timeStr}</span>
-                            <span
-                              className="text-[9px] font-extrabold px-1.5 py-0.2 rounded-md uppercase"
-                              style={{
-                                backgroundColor: `${sc}15`,
-                                color: sc,
-                              }}
-                            >
-                              {a.status}
-                            </span>
-                          </div>
-
-                          <p className="text-xs font-bold text-slate-900 truncate">
-                            {a.patient?.first_name} {a.patient?.last_name}
-                          </p>
-                          <p className="text-[10px] text-slate-400 truncate">
-                            Dr. {a.doctor?.username}
-                          </p>
-
-                          <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-100 text-[10px]">
-                            {isWalkin ? (
-                              <span className="font-bold text-amber-700 bg-amber-50 px-1 rounded">
-                                Walk-in
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">
-                                {a.appointment_type?.name || 'Routine'}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                navigate(consultationPath(a))
-                              }}
-                              className="font-bold text-emerald-700 hover:underline"
-                            >
-                              Start →
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-
-                    {dayAppts.length === 0 && (
-                      <div className="py-8 text-center text-xs text-slate-300 italic">
-                        No appointments
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Add appointment for this day */}
-                  {closureReason(closures, dStr) && <p className="text-xs text-amber-800">Closed: {closureReason(closures, dStr)}</p>}
-                  <button
-                    type="button"
-                    disabled={!!closureReason(closures, dStr)}
-                    onClick={() => handleTimeSlotClick('09:00', dStr)}
-                    className="w-full py-1.5 rounded-lg border border-dashed border-slate-200 text-slate-400 hover:border-emerald-400 hover:text-emerald-700 hover:bg-emerald-50/50 text-xs font-bold transition-all cursor-pointer"
-                  >
-                    + Book
-                  </button>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ── 3. MONTH VIEW (Section 7) ───────────────────────────────────── */}
-      {viewMode === 'month' && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-          {/* Month Weekday Header */}
-          <div className="grid grid-cols-7 bg-slate-900 text-slate-300 font-bold text-[11px] uppercase tracking-wider text-center py-2.5 border-b border-slate-800">
-            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
-              <div key={day}>{day}</div>
-            ))}
-          </div>
-
-          {/* Month Calendar Grid */}
-          <div className="grid grid-cols-7 border-b border-slate-100 divide-x divide-y divide-slate-100">
-            {monthRange.days.map((dayDate) => {
-              const dStr = localDate(dayDate)
-              const dayAppts = appointmentsByDay[dStr] || []
-              const isTodayCell = isToday(dStr)
-              const isCurrentMonth = dayDate.getMonth() === monthRange.currentMonth
-
-              return (
-                <div
-                  key={dStr}
-                  onClick={() => {
-                    setSelectedDate(dStr)
-                    setViewMode('day')
-                  }}
-                  className={cn(
-                    'min-h-[110px] p-2 flex flex-col justify-between transition-colors cursor-pointer hover:bg-slate-50',
-                    !isCurrentMonth && 'bg-slate-50/50 text-slate-300',
-                    isTodayCell && 'bg-emerald-50/30'
-                  )}
-                >
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span
-                      className={cn(
-                        'size-6 rounded-full flex items-center justify-center text-xs font-bold',
-                        isTodayCell
-                          ? 'bg-emerald-600 text-white font-extrabold'
-                          : isCurrentMonth
-                          ? 'text-slate-700'
-                          : 'text-slate-400'
-                      )}
-                    >
-                      {dayDate.getDate()}
-                    </span>
-
-                    {dayAppts.length > 0 && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-900">
-                        {dayAppts.length}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Preview Chips */}
-                  {closureReason(closures, dStr) && <p className="mb-1 text-[10px] font-semibold text-amber-800">Closed: {closureReason(closures, dStr)}</p>}
-                  <div className="space-y-1 overflow-hidden">
-                    {dayAppts.slice(0, 2).map((a) => (
-                      <div
-                        key={a.id}
-                        className="truncate text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200/60"
-                      >
-                        {a.appointment_time?.split('T')[1]?.substring(0, 5)}{' '}
-                        {a.patient?.first_name}
-                      </div>
-                    ))}
-                    {dayAppts.length > 2 && (
-                      <span className="text-[9px] font-bold text-slate-400 block text-right">
-                        +{dayAppts.length - 2} more
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ── Appointment Details Modal ─────────────────────────────────── */}
-      {selectedAppointmentId && (
-        <ModalCard
-          onClose={() => setSelectedAppointmentId(null)}
-          title={t('appointments.detailsTitle')}
-          maxWidth={480}
-        >
-          {loadingDetails ? (
-            <div className="py-10 flex flex-col items-center justify-center gap-3">
-              <span className="size-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-              <p className="text-xs text-slate-400">Loading appointment details...</p>
-            </div>
-          ) : appointmentDetails ? (
-            <div className="space-y-4">
-              {/* Patient Card */}
-              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 flex items-center gap-3.5">
-                <Avatar
-                  first={appointmentDetails.patient?.first_name}
-                  last={appointmentDetails.patient?.last_name}
-                  size={48}
-                  fontSize={16}
-                />
-                <div className="min-w-0 flex-1">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    {appointmentDetails.patient?.first_name} {appointmentDetails.patient?.last_name}
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    {appointmentDetails.patient?.gender} · DOB: {appointmentDetails.patient?.dob || 'N/A'}
-                  </p>
-                  <p className="text-xs text-slate-500 font-mono">
-                    📞 {appointmentDetails.patient?.contact_number}
-                  </p>
-                </div>
-              </div>
-
-              {/* Visit Attributes */}
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                  <FieldLabel>{t('appointments.doctor')}</FieldLabel>
-                  <p className="font-bold text-slate-900">Dr. {appointmentDetails.doctor?.username}</p>
-                </div>
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                  <FieldLabel>{t('appointments.type')}</FieldLabel>
-                  <p className="font-bold text-slate-900">
-                    {appointmentDetails.appointment_type?.name || t('appointments.general')}
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs">
-                <FieldLabel>{t('appointments.dateTime')}</FieldLabel>
-                <p className="font-bold text-slate-900">
-                  {new Date(appointmentDetails.appointment_time).toLocaleString('en-GB', {
-                    weekday: 'short',
-                    day: 'numeric',
-                    month: 'short',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </p>
-              </div>
-
-              {/* Status Selector */}
-              <div>
-                <FieldLabel>{t('settings.colStatus')}</FieldLabel>
-                <select
-                  disabled={isSelectedApptUneditable || false}
-                  value={appointmentDetails.status}
-                  onChange={(e) => {
-                    const updatedData: AppointmentInput = {
-                      patient_id: appointmentDetails.patient_id,
-                      doctor_id: appointmentDetails.doctor_id,
-                      appointment_type_id:
-                        appointmentDetails.appointment_type_id ??
-                        appointmentDetails.appointment_type?.id ??
-                        null,
-                      appointment_time: appointmentDetails.appointment_time,
-                      status: e.target.value,
-                    }
-                    updateAppt.mutate({ id: appointmentDetails.id, data: updatedData })
-                  }}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                >
-                  {statuses?.map((s) => (
-                    <option key={s.id} value={s.name}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Actions Footer */}
-              <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-                <button
-                  type="button"
-                  disabled={isSelectedApptUneditable || false}
-                  onClick={() => {
-                    if (confirm(t('appointments.deletePrompt'))) {
-                      remove.mutate(appointmentDetails.id)
-                      setSelectedAppointmentId(null)
-                    }
-                  }}
-                  className="text-xs font-bold text-red-600 hover:text-red-700 disabled:opacity-40 cursor-pointer"
-                >
-                  {t('common.delete')}
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedAppointmentId(null)
-                      navigate(consultationPath(appointmentDetails))
-                    }}
-                    className="btn btn-primary text-xs px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                  >
-                    Start Consultation
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBillApptId(appointmentDetails.id)}
-                    className="btn btn-secondary text-xs px-3 py-1.5"
-                  >
-                    Bill
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedAppointmentId(null)}
-                    className="btn btn-secondary text-xs px-3 py-1.5"
-                  >
-                    {t('common.done')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <p className="text-center text-xs text-red-600 py-6">{t('appointments.couldNotLoad')}</p>
-          )}
-        </ModalCard>
-      )}
-
-      {/* ── Schedule Appointment Modal ────────────────────────────────── */}
-      {showForm && (
-        <ModalCard onClose={resetScheduleForm} title={t('appointments.scheduleTitle')} maxWidth={520}>
-          {/* Step 1: Search Patient */}
-          {!selectedPatient && !showCreatePatient && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <FieldLabel>{t('appointments.searchPatient')}</FieldLabel>
-                <button
-                  type="button"
-                  onClick={() => setShowCreatePatient(true)}
-                  className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
-                >
-                  + {t('appointments.newPatientBtn')}
-                </button>
-              </div>
-
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t('appointments.searchPlaceholder')}
-                className="w-full border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-              />
-
-              {loadingPatients && (
-                <p className="text-xs text-slate-400 flex items-center gap-2">
-                  <span className="size-2 rounded-full bg-emerald-600 animate-pulse" />
-                  Searching patients...
-                </p>
-              )}
-
-              {searchQuery && !loadingPatients && patients && (
-                <div className="border border-slate-200 rounded-xl max-h-56 overflow-y-auto divide-y divide-slate-100 shadow-2xs">
-                  {patients.length > 0 ? (
-                    patients.map((p) => (
-                      <div
-                        key={p.id}
-                        onClick={() => {
-                          setSelectedPatient(p)
-                          setForm((f) => ({ ...f, patient_id: p.id }))
-                        }}
-                        className="p-3 hover:bg-emerald-50/50 cursor-pointer flex items-center gap-3 transition-colors"
-                      >
-                        <Avatar first={p.first_name} last={p.last_name} size={34} fontSize={11} />
-                        <div>
-                          <p className="text-xs font-bold text-slate-900">
-                            {p.first_name} {p.last_name}
-                          </p>
-                          <p className="text-[11px] text-slate-500">
-                            📞 {p.contact_number} · {p.gender}, {p.blood_group}
-                          </p>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="p-6 text-center text-xs text-slate-500 space-y-2">
-                      <p>No matching patients found.</p>
-                      <button
-                        type="button"
-                        onClick={() => setShowCreatePatient(true)}
-                        className="btn btn-primary text-xs px-3 py-1 bg-emerald-600 text-white font-bold"
-                      >
-                        Create New Patient
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Step 2: Create Patient Form */}
-          {showCreatePatient && !selectedPatient && (
-            <form onSubmit={handleCreatePatient} className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                <span className="text-xs font-bold text-slate-900">Quick Patient Registration</span>
-                <button
-                  type="button"
-                  onClick={() => setShowCreatePatient(false)}
-                  className="text-xs text-slate-500 hover:text-slate-700 cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-
-              <div>
-                <FieldLabel>OPD / Medical Record Number *</FieldLabel>
-                <input
-                  value={patientForm.opd_number}
-                  onChange={(e) => setPatientForm({ ...patientForm, opd_number: e.target.value })}
-                  required
-                  placeholder="OPD-10293"
-                  className="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                {([
-                  { label: 'First Name *', key: 'first_name', required: true },
-                  { label: 'Last Name *', key: 'last_name', required: true },
-                  { label: 'Phone Number *', key: 'contact_number', required: true },
-                  { label: 'Date of Birth *', key: 'dob', type: 'date', required: true },
-                ] as { label: string; key: NewPatientTextField; type?: string; required?: boolean }[]).map(
-                  ({ label, key, type, required }) => (
-                    <div key={key}>
-                      <FieldLabel>{label}</FieldLabel>
-                      <input
-                        required={required}
-                        type={type || 'text'}
-                        value={patientForm[key]}
-                        onChange={(e) => setPatientForm({ ...patientForm, [key]: e.target.value })}
-                        className="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
-                      />
-                    </div>
-                  )
-                )}
-
-                <div>
-                  <FieldLabel>Gender *</FieldLabel>
-                  <select
-                    value={patientForm.gender}
-                    onChange={(e) => setPatientForm({ ...patientForm, gender: e.target.value })}
-                    className="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
-                  >
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-
-                <div>
-                  <FieldLabel>Blood Group</FieldLabel>
-                  <input
-                    value={patientForm.blood_group}
-                    onChange={(e) => setPatientForm({ ...patientForm, blood_group: e.target.value })}
-                    className="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <FieldLabel>Preferred Language</FieldLabel>
-                  <input
-                    value={patientForm.language}
-                    onChange={(e) => setPatientForm({ ...patientForm, language: e.target.value })}
-                    placeholder="e.g. Telugu, Hindi, English"
-                    list="quick-patient-languages"
-                    className="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
-                  />
-                  <datalist id="quick-patient-languages">
-                    {['Telugu', 'Hindi', 'English', 'Tamil', 'Kannada', 'Malayalam', 'Urdu', 'Marathi', 'Bengali'].map(language => (
-                      <option key={language} value={language} />
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreatePatient(false)}
-                  className="btn btn-secondary text-xs"
-                >
-                  Back
-                </button>
-                <button
-                  type="submit"
-                  disabled={createPatientMut.isPending}
-                  className="btn btn-primary text-xs bg-emerald-600 text-white font-bold"
-                >
-                  {createPatientMut.isPending ? 'Saving...' : 'Save & Select'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Step 3: Appointment Booking Form */}
-          {selectedPatient && !showCreatePatient && (
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              {/* Patient Banner */}
-              <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <Avatar
-                    first={selectedPatient.first_name}
-                    last={selectedPatient.last_name}
-                    size={36}
-                    fontSize={12}
-                  />
-                  <div>
-                    <p className="text-xs font-bold text-slate-900">
-                      {selectedPatient.first_name} {selectedPatient.last_name}
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      📞 {selectedPatient.contact_number} · {selectedPatient.gender}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPatient(null)
-                    setForm((f) => ({ ...f, patient_id: '' }))
-                  }}
-                  className="text-xs font-bold text-emerald-800 hover:underline cursor-pointer"
-                >
-                  Change
-                </button>
-              </div>
-
-              {/* Doctor Selection */}
-              <div>
-                <FieldLabel>{t('appointments.doctor')}</FieldLabel>
-                <select
-                  required
-                  value={form.doctor_id}
-                  onChange={(e) => setForm({ ...form, doctor_id: e.target.value })}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 bg-white"
-                >
-                  <option value="">{t('appointments.selectDoctor')}</option>
-                  {doctors?.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      Dr. {d.username}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Type and Status */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <FieldLabel>{t('appointments.appointmentType')}</FieldLabel>
-                  <select
-                    required
-                    value={form.appointment_type_id}
-                    onChange={(e) => setForm({ ...form, appointment_type_id: e.target.value })}
-                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 bg-white"
-                  >
-                    <option value="">{t('appointments.selectType')}</option>
-                    {types?.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} (₹{t.rate})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <FieldLabel>{t('settings.colStatus')}</FieldLabel>
-                  <select
-                    required
-                    value={form.status}
-                    onChange={(e) => setForm({ ...form, status: e.target.value })}
-                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 bg-white"
-                  >
-                    {statuses?.map((s) => (
-                      <option key={s.id} value={s.name}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Date & Time */}
-              <div>
-                <FieldLabel>{t('appointments.dateTimeField')}</FieldLabel>
-                <input
-                  type="datetime-local"
-                  required
-                  value={form.appointment_time}
-                  onChange={(e) => setForm({ ...form, appointment_time: e.target.value })}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 bg-white"
-                />
-                {closureReason(closures, form.appointment_time.slice(0, 10)) && <p className="mt-2 text-xs text-amber-800">Clinic closed: {closureReason(closures, form.appointment_time.slice(0, 10))}. Choose another date.</p>}
-                {bookingError && <p role="alert" className="mt-2 text-xs text-red-700">{bookingError}</p>}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={resetScheduleForm}
-                  className="btn btn-secondary text-xs"
-                >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={create.isPending || !!closureReason(closures, form.appointment_time.slice(0, 10))}
-                  className="btn btn-primary text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                >
-                  {create.isPending ? t('common.saving') : t('appointments.scheduleAppointment')}
-                </button>
-              </div>
-            </form>
-          )}
-        </ModalCard>
-      )}
-
-      {/* ── Billing Modal ─────────────────────────────────────────────── */}
-      {billApptId && (
-        <InvoiceModal
-          patients={patients}
-          defaultAppointmentId={billApptId}
-          defaultPatientId={appointments?.find((a) => a.id === billApptId)?.patient_id}
-          onClose={() => setBillApptId(null)}
-          onSave={async (data) => {
-            await createInvoice.mutateAsync(data)
-            setBillApptId(null)
-          }}
-        />
-      )}
-
-      {/* ── Payment Details Modal ─────────────────────────────────────── */}
-      {payingInvoice && (
-        <PaymentModal
-          invoiceId={payingInvoice}
-          onClose={() => setPayingInvoice(null)}
-          onSave={(data) => {
-            updateInvoiceStatus.mutate({ id: payingInvoice, data })
-            setPayingInvoice(null)
-          }}
-        />
-      )}
+      {bills.dialogs}
     </div>
   )
 }

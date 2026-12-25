@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getMedicationIntelligence, type MedicationIntelligence } from '../api/patientBrain'
-import { Icons } from './Icons'
+import { fmtDate } from '../utils/format'
+import { Empty, Loading, LoadError, Modal } from './ui'
 
 interface MedicationIntelligenceModalProps {
   isOpen: boolean
@@ -9,108 +10,55 @@ interface MedicationIntelligenceModalProps {
   drugName?: string
 }
 
-export function MedicationIntelligenceModal({
-  isOpen,
-  onClose,
-  patientId,
-  drugName,
-}: MedicationIntelligenceModalProps) {
-  const { data: intel, isLoading, isError } = useQuery<MedicationIntelligence>({
+const ACTIONS: Record<string, string> = { dose_increased: 'dose raised', dose_decreased: 'dose lowered' }
+
+/** One change to a medicine and why it was made: "Metformin dose raised, 500 mg to 1000 mg". */
+export function MedicineChange({ name, action, dose, reason, details, date }: { name?: string; action: string; dose?: string; reason?: string | null; details?: string | null; date: string }) {
+  const what = ACTIONS[action] ?? action.replace(/_/g, ' ')
+  return (
+    <li className="flex items-baseline justify-between gap-4 py-2">
+      <div className="min-w-0">
+        <p><span className="font-semibold first-letter:capitalize inline-block">{[name, what].filter(Boolean).join(' ')}</span>{dose && <span className="tabular-nums">, {dose.replace(/\s*->\s*/g, ' to ')}</span>}</p>
+        <p className="text-mute">{reason || details ? <>{reason || details}{reason && details && ` (${details})`}</> : 'No reason recorded'}</p>
+      </div>
+      <span className="flex-none text-sm text-mute tabular-nums">{fmtDate(date)}</span>
+    </li>
+  )
+}
+
+export function MedicationIntelligenceModal({ isOpen, onClose, patientId, drugName }: MedicationIntelligenceModalProps) {
+  const { data: intel, isLoading, isError, refetch } = useQuery<MedicationIntelligence>({
     queryKey: ['medicationIntelligence', patientId, drugName],
     queryFn: () => getMedicationIntelligence(patientId, drugName),
     enabled: isOpen,
   })
-
-  if (!isOpen) return null
+  const medicines = [...(intel?.medications ?? [])].sort((a, b) => b.last_changed.localeCompare(a.last_changed))
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div
-        className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="text-emerald-400 font-bold text-base">💊</span>
-            <div>
-              <h2 className="text-sm font-bold text-white tracking-tight">Prescription Intelligence</h2>
-              <p className="text-xs text-slate-400">Patient Medication Evolution &amp; Rationales</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            {Icons.x}
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
-          {isLoading ? (
-            <p className="p-6 text-center text-slate-500">Loading medication intelligence…</p>
-          ) : isError || !intel || intel.medications.length === 0 ? (
-            <div className="p-8 text-center text-slate-500">
-              <p className="font-semibold text-slate-700">No structured medication history recorded yet.</p>
-              <p className="text-[11px] text-slate-400 mt-1">
-                Prescription changes with documented reasons will automatically appear here.
-              </p>
-            </div>
-          ) : (
-            intel.medications.map((m, idx) => (
-              <div key={idx} className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">{m.drug_name}</h3>
-                    <span className="text-[11px] text-slate-500">
-                      Started: {m.started_at} · Current Dose: {m.latest_dose || 'N/A'}
-                    </span>
-                  </div>
-                  <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                    m.status === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                  }`}>
-                    {m.status}
-                  </span>
-                </div>
-
-                {m.status === 'Stopped' && m.stop_reason && (
-                  <div className="bg-rose-50 border border-rose-200 p-2.5 rounded-lg text-rose-950 font-medium">
-                    <span className="font-bold">Stopped on {m.stopped_at}:</span> {m.stop_reason}
-                    {m.stop_details && <span className="text-rose-800 block text-[11px] mt-0.5">{m.stop_details}</span>}
-                  </div>
-                )}
-
-                {/* History Timeline */}
-                <div className="space-y-1.5 pt-1 border-t border-slate-200">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Titration &amp; Changes:</span>
-                  <ul className="space-y-1">
-                    {m.history.map((h, i) => (
-                      <li key={i} className="flex items-start justify-between bg-white p-2 rounded-lg border border-slate-200">
-                        <div>
-                          <span className="font-semibold text-slate-800">{h.action.replace('_', ' ').toUpperCase()}</span>
-                          {h.transition && <span className="font-mono text-emerald-700 ml-1.5">({h.transition})</span>}
-                          {h.reason && <p className="text-slate-600 text-[11px] mt-0.5">Why: {h.reason} {h.details && `(${h.details})`}</p>}
-                        </div>
-                        <span className="text-slate-400 text-[10px] whitespace-nowrap">{h.date}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+    <Modal open={isOpen} onClose={onClose} title="Medicine history" sub={drugName ? `Changes to ${drugName}, and why` : 'What was started, stopped or changed, and why'}>
+      {isLoading ? <Loading rows={4} label="Loading medicine history…" className="px-0" />
+        : isError || !intel ? <LoadError what="the medicine history" onRetry={() => void refetch()} className="mx-0" />
+        : !medicines.length ? <Empty title="No medicine changes recorded" sub="This list holds recorded starts, stops and dose changes. It does not mean the patient takes no medicines." />
+        : medicines.map(medicine => {
+          const newestFirst = [...medicine.history].reverse()
+          const stopped = medicine.status === 'Stopped'
+          // The server says "Stopped" even when the medicine was changed again later.
+          const changedSince = stopped && newestFirst[0]?.action !== 'stopped'
+          return (
+            <section key={medicine.drug_name} className="border-t border-line py-4 first:border-t-0 first:pt-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <h3 className="text-md">{medicine.drug_name}</h3>
+                {stopped
+                  ? <span className="flag">Stopped {fmtDate(medicine.stopped_at)}{changedSince && ', changed again since'}</span>
+                  : <span className="text-mute">{medicine.status}</span>}
               </div>
-            ))
-          )}
-        </div>
-
-        <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-semibold text-xs hover:bg-slate-700 transition-colors cursor-pointer"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+              <p className="text-mute tabular-nums">{medicine.latest_dose ? `${stopped ? 'Last dose' : 'Dose'} ${medicine.latest_dose}` : 'Dose not recorded'}, started {fmtDate(medicine.started_at)}</p>
+              <ul className="mt-1 divide-y divide-line">
+                {newestFirst.map((change, index) => <MedicineChange key={index} action={change.action} dose={change.transition} reason={change.reason} details={change.details} date={change.date} />)}
+              </ul>
+            </section>
+          )
+        })}
+    </Modal>
   )
 }

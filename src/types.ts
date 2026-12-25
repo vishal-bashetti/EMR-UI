@@ -138,6 +138,12 @@ export interface AppointmentInput {
   status: string
 }
 
+/** What is left out stays as it is. */
+export interface AppointmentMove {
+  doctor_id?: number
+  appointment_time?: string
+}
+
 export interface AppointmentsQuery {
   patient_id?: number
   doctor_id?: number
@@ -246,6 +252,7 @@ export interface Treatment {
 }
 
 export interface PrescriptionInput {
+  duration_days?: number | null
   name: string
   morning: string
   afternoon: string
@@ -277,6 +284,7 @@ export interface Encounter {
 }
 
 export interface PrescriptionItem {
+  duration_days?: number | null
   id?: number
   prescription_id?: number
   molecule?: string
@@ -348,7 +356,7 @@ export interface VisitPayload {
   complaints: Complaint[]
   diagnoses: Diagnosis[]
   treatments: Treatment[]
-  lab_test_catalogs: number[]
+  lab_test_catalogs?: number[]
   prescriptions: PrescriptionInput[]
   followup_date?: string
   followup_days?: number
@@ -412,6 +420,7 @@ export interface LabResult {
   ordered_by: number | null
   ordered_date: string
   result_date?: string | null
+  combo_id?: number | null
   patient?: Patient
 }
 
@@ -427,6 +436,8 @@ export interface LabResultInput {
   catalog_id?: number | null
   cost?: number | null
   ordered_by?: number | null
+  combo_id?: number | null
+  result_date?: string | null
 }
 
 // ─── Drugs ───────────────────────────────────────────────────────────────────
@@ -550,7 +561,7 @@ export interface VisitPayload {
   complaints: Complaint[]
   diagnoses: Diagnosis[]
   treatments: Treatment[]
-  lab_test_catalogs: number[]
+  lab_test_catalogs?: number[]
   prescriptions: PrescriptionInput[]
   followup_date?: string
   followup_days?: number

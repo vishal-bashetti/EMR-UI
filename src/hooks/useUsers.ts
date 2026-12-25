@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'react-toastify'
 import {
   getMe,
@@ -16,9 +17,19 @@ import {
   uploadSignature,
   updateUserTabs,
 } from '../api/users'
+import { remember, remembered } from '../utils/remember'
 import type { User, UserInput, RoleInput } from '../types'
 
-export const useMe = () => useQuery({ queryKey: ['me'], queryFn: getMe, staleTime: 5 * 60_000 })
+/** Doctors are users too, and are listed on their own when booking. */
+const refreshPeople = (client: QueryClient) => Promise.all([client.invalidateQueries({ queryKey: ['users'] }), client.invalidateQueries({ queryKey: ['doctors'] })])
+
+export const useMe = () => useQuery({
+  queryKey: ['me'],
+  queryFn: () => getMe().then(me => remember('me', me)),
+  // After a reload the menu and the page are drawn at once, and checked with the server right away.
+  placeholderData: () => remembered<User>('me'),
+  staleTime: 5 * 60_000,
+})
 
 export const useUsers = (options?: any) => useQuery<User[]>({ queryKey: ['users'], queryFn: getUsers, ...options })
 
@@ -28,7 +39,7 @@ export const useCreateUser = () => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: createUser,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
+    onSuccess: () => refreshPeople(qc),
   })
 }
 
@@ -36,7 +47,7 @@ export const useUpdateUser = () => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, data }: { id: number; data: UserInput }) => updateUser(id, data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
+    onSuccess: () => refreshPeople(qc),
   })
 }
 
@@ -45,7 +56,7 @@ export function useDeleteUser() {
   return useMutation({
     mutationFn: deleteUser,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
+      void refreshPeople(queryClient)
       toast.success('User deactivated successfully')
     },
     onError: (err: any) => {

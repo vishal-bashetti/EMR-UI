@@ -30,6 +30,8 @@ export const useUpdateClinic = () => {
     mutationFn: (data: ClinicInput) => updateClinic(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['clinic'] })
+      // The opening hours are part of these, and the calendar reads them from there.
+      queryClient.invalidateQueries({ queryKey: ['settings'] })
     },
   })
 }

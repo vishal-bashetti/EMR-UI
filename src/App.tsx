@@ -1,43 +1,36 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { ToastContainer } from 'react-toastify'
 import 'react-toastify/dist/ReactToastify.css'
 import ProtectedRoute from './components/ProtectedRoute'
 import Layout, { IndexRedirect } from './components/Layout'
 import { lazy, Suspense } from 'react'
+import { workspacePages } from './workspacePages'
+import { queryClient } from './queryClient'
+import { Tooltips } from './components/Tooltips'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
-const DashboardPage = lazy(() => import('./pages/DashboardPage'))
-const TodayPage = lazy(() => import('./pages/TodayPage'))
-const PatientsPage = lazy(() => import('./pages/PatientsPage'))
-const AppointmentsPage = lazy(() => import('./pages/AppointmentsPage'))
-const PatientDetailPage = lazy(() => import('./pages/PatientDetailPage'))
-const ConsultationEntryPage = lazy(() => import('./pages/ConsultationEntryPage'))
-const BillingPage = lazy(() => import('./pages/BillingPage'))
-const SettingsPage = lazy(() => import('./pages/SettingsPage'))
-const LabDashboardPage = lazy(() => import('./pages/LabDashboardPage'))
-const PharmacyPage = lazy(() => import('./pages/PharmacyPage'))
-const AdminAppointmentsPage = lazy(() => import('./pages/AdminAppointmentsPage'))
-const ReportsPage = lazy(() => import('./pages/ReportsPage'))
-const MessagesPage = lazy(() => import('./pages/MessagesPage'))
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      staleTime: 60_000,              // 1 min — data stays fresh without constant refetch
-      refetchOnWindowFocus: false,    // opt-in per query where needed
-      refetchInterval: false,         // disable global polling
-    },
-  },
-})
+const DashboardPage = lazy(workspacePages['/dashboard'])
+const TodayPage = lazy(workspacePages['/today'])
+const PatientsPage = lazy(workspacePages['/patients'])
+const AppointmentsPage = lazy(workspacePages['/appointments'])
+const PatientDetailPage = lazy(workspacePages['/patients/:id'])
+const ConsultationEntryPage = lazy(workspacePages['/visits/new'])
+const BillingPage = lazy(workspacePages['/billing'])
+const SettingsPage = lazy(workspacePages['/settings'])
+const LabDashboardPage = lazy(workspacePages['/labs'])
+const PharmacyPage = lazy(workspacePages['/pharmacy'])
+const AdminAppointmentsPage = lazy(workspacePages['/admin-appointments'])
+const ReportsPage = lazy(workspacePages['/reports'])
+const MessagesPage = lazy(workspacePages['/messages'])
 
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastContainer position="top-right" />
+      <ToastContainer position="top-center" autoClose={4000} hideProgressBar />
+      <Tooltips />
       <BrowserRouter>
-        <Suspense fallback={<div role="status" className="flex h-dvh items-center justify-center bg-slate-50 text-sm text-slate-500">Loading your workspace…</div>}>
+        <Suspense fallback={<div role="status" className="flex h-dvh items-center justify-center text-mute">Loading your workspace…</div>}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route

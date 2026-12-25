@@ -1,95 +1,52 @@
-import { useState, useRef, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useLabCatalog } from '../hooks/useLabResults'
 import { useAppointmentTypes } from '../hooks/useAppointments'
+import { useMe } from '../hooks/useUsers'
+import { can } from '../utils/workflow'
+import { fmtMoney } from '../utils/format'
+import { Combo } from './Combo'
 
-export function ItemAutocomplete({
-  value,
-  onChange,
-  onSelect,
-  className,
-  placeholder,
-}: {
+/** Type a service, or pick one with its price from the lab list and the appointment types. */
+export function ItemAutocomplete({ value, onChange, onSelect, className, placeholder, label = 'Service', autoFocus }: {
   value: string
   onChange: (val: string) => void
   onSelect: (name: string, price: number) => void
   className?: string
   placeholder?: string
+  /** Accessible name, when there is more than one line. */
+  label?: string
+  autoFocus?: boolean
 }) {
-  const [isOpen, setIsOpen] = useState(false)
-  const wrapperRef = useRef<HTMLDivElement>(null)
-  
   const [debouncedValue, setDebouncedValue] = useState(value)
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedValue(value), 300)
     return () => clearTimeout(timer)
   }, [value])
 
-  const { data: labCatalog } = useLabCatalog(debouncedValue)
-  const { data: appointmentTypes } = useAppointmentTypes(debouncedValue)
+  // The server keeps the lab list from people who do not see clinical records. They still get the appointment types.
+  const { data: me } = useMe()
+  const labs = useLabCatalog(debouncedValue, { enabled: can(me, 'view_clinical') })
+  const types = useAppointmentTypes(debouncedValue)
 
-  const suggestions = (() => {
-    const valLower = value ? value.toLowerCase() : ''
-    
-    const labs = (labCatalog || [])
-      .filter((l) => !valLower || l.name.toLowerCase().includes(valLower))
-      .map((l) => ({ name: l.name, price: l.price, source: 'Lab Catalog' }))
-
-    const apptTypes = (appointmentTypes || [])
-      .map((a) => ({ name: a.name, price: a.rate, source: 'Appointment Type' }))
-
-    const combined = [...labs, ...apptTypes]
-    const seen = new Set()
-    return combined.filter(item => {
-      const key = item.name.toLowerCase()
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    }).slice(0, 8)
-  })()
-
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
+  const wanted = value ? value.toLowerCase() : ''
+  const seen = new Set<string>()
+  const services = [
+    ...(labs.data ?? []).filter(lab => !wanted || lab.name.toLowerCase().includes(wanted)).map(lab => ({ name: lab.name, price: lab.price, source: 'Lab test' })),
+    ...(types.data ?? []).map(type => ({ name: type.name, price: type.rate, source: 'Appointment type' })),
+  ].filter(({ name }) => {
+    const key = name.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, 8)
 
   return (
-    <div className="relative w-full" ref={wrapperRef}>
-      <input
-        type="text"
-        className={className}
-        value={value}
-        onChange={(e) => {
-          onChange(e.target.value)
-          setIsOpen(true)
-        }}
-        onFocus={() => setIsOpen(true)}
-        placeholder={placeholder}
-      />
-      {isOpen && suggestions.length > 0 && (
-        <ul className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
-          {suggestions.map((s, i) => (
-            <li
-              key={i}
-              className="px-3 py-2 cursor-pointer hover:bg-blue-50 text-xs flex justify-between items-center transition-colors"
-              onClick={() => {
-                onSelect(s.name, s.price)
-                setIsOpen(false)
-              }}
-            >
-              <div className="flex flex-col">
-                <span className="font-medium text-slate-900">{s.name}</span>
-                <span className="text-[10px] text-slate-400">{s.source}</span>
-              </div>
-              <span className="font-semibold text-slate-800">₹{s.price.toFixed(2)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <Combo value={value} onChange={onChange} label={label} placeholder={placeholder} inputClassName={className} autoFocus={autoFocus}
+      options={services.map(service => ({ key: service.name, label: service.name, sub: service.source, end: fmtMoney(service.price) }))}
+      onPick={option => {
+        const picked = services.find(service => service.name === option.key)
+        if (picked) onSelect(picked.name, picked.price)
+      }}
+      message={labs.isError || types.isError ? 'Could not load the price list. Type the service and its price.' : undefined} />
   )
 }

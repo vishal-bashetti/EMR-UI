@@ -1,8 +1,10 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getPatientOpenLoops, createOpenLoop, closeOpenLoop, type OpenLoopItem } from '../api/patientBrain'
+import { fmtDate, plural } from '../utils/format'
 import { Icons } from './Icons'
-import { cn } from '../utils/cn'
+import { Empty, Field, Loading, LoadError, Modal, Notice, Tabs, VisitStatus } from './ui'
 
 interface OpenLoopsModalProps {
   isOpen: boolean
@@ -10,7 +12,65 @@ interface OpenLoopsModalProps {
   patientId: number
 }
 
-export function OpenLoopsModal({ isOpen, onClose, patientId }: OpenLoopsModalProps) {
+const TYPES: Record<string, string> = { investigation: 'Test', referral: 'Referral', follow_up: 'Follow-up', medication_review: 'Medicine review' }
+const TIMES = [['7', '1 week'], ['14', '2 weeks'], ['30', '1 month'], ['90', '3 months'], ['180', '6 months']]
+
+const isStillOpen = (loop: OpenLoopItem) => loop.status === 'pending' || loop.status === 'overdue'
+
+/** Null when not overdue. The server can flag an old item as "not overdue", so its date counts too. */
+const daysLate = (loop: OpenLoopItem) => {
+  if (!isStillOpen(loop)) return null
+  const days = loop.expected_date
+    ? Math.round((new Date().setHours(0, 0, 0, 0) - new Date(`${loop.expected_date.slice(0, 10)}T00:00:00`).getTime()) / 86_400_000)
+    : loop.days_overdue
+  return days > 0 || loop.is_overdue || loop.status === 'overdue' ? Math.max(days || 0, 0) : null
+}
+
+/** Tests, referrals and follow-ups, overdue first. Every dialog uses this list, so "overdue" means the same everywhere. */
+export function OpenItems({ loops, show = 'all', title, empty, limit = Infinity, action }: {
+  loops: OpenLoopItem[]; show?: 'all' | 'open' | 'late'; title?: string; empty?: ReactNode; limit?: number; action?: (loop: OpenLoopItem) => ReactNode
+}) {
+  const rows = loops
+    .map(loop => ({ loop, late: daysLate(loop) }))
+    .filter(row => show === 'all' || (show === 'late' ? row.late !== null : isStillOpen(row.loop)))
+  const rank = (row: typeof rows[number]) => row.late !== null ? 0 : isStillOpen(row.loop) ? 1 : 2
+  rows.sort((a, b) => rank(a) - rank(b) || (b.late ?? 0) - (a.late ?? 0))
+  if (!rows.length && !empty) return null
+
+  return (
+    <section>
+      {title && <h3 className="mb-1 text-md">{title}</h3>}
+      {!rows.length && empty}
+      <ul className="divide-y divide-line">
+        {rows.slice(0, limit).map(({ loop, late }) => (
+          <li key={loop.id} className="flex items-center justify-between gap-4 py-2.5">
+            <div className="min-w-0">
+              <p className="font-semibold">{loop.description}</p>
+              <p className="flex flex-wrap items-center gap-x-3 text-mute tabular-nums">
+                {late !== null && <span className="flag">{late ? `${plural(late, 'day')} overdue` : 'Overdue'}</span>}
+                {!isStillOpen(loop) && <VisitStatus status={loop.status === 'completed' ? 'Completed' : 'Cancelled'} />}
+                <span>
+                  {TYPES[loop.type] ?? loop.type.replace(/_/g, ' ')}
+                  {loop.completed_at ? `, closed ${fmtDate(loop.completed_at)}` : loop.expected_date ? `, due ${fmtDate(loop.expected_date)}` : ', no date set'}
+                </span>
+              </p>
+              {loop.completion_note && <p className="text-sm text-mute">{loop.completion_note}</p>}
+            </div>
+            {action?.(loop)}
+          </li>
+        ))}
+      </ul>
+      {rows.length > limit && <p className="text-mute">and {rows.length - limit} more</p>}
+    </section>
+  )
+}
+
+/** The key drops half-written text when another patient's chart opens. */
+export function OpenLoopsModal(props: OpenLoopsModalProps) {
+  return <OpenLoops key={props.patientId} {...props} />
+}
+
+function OpenLoops({ isOpen, onClose, patientId }: OpenLoopsModalProps) {
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<'all' | 'pending' | 'completed'>('pending')
   const [newDesc, setNewDesc] = useState('')
@@ -18,18 +78,20 @@ export function OpenLoopsModal({ isOpen, onClose, patientId }: OpenLoopsModalPro
   const [newDays, setNewDays] = useState('30')
   const [showAddForm, setShowAddForm] = useState(false)
 
-  const { data: loops = [], isLoading } = useQuery<OpenLoopItem[]>({
+  const { data: loops, isLoading, isError, refetch } = useQuery<OpenLoopItem[]>({
     queryKey: ['openLoops', patientId],
     queryFn: () => getPatientOpenLoops(patientId),
     enabled: isOpen,
   })
 
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['openLoops', patientId] })
+    queryClient.invalidateQueries({ queryKey: ['patientBrain', patientId] })
+  }
+
   const closeLoopMutation = useMutation({
     mutationFn: (loopId: number) => closeOpenLoop(patientId, loopId, 'Manually closed by clinician'),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['openLoops', patientId] })
-      queryClient.invalidateQueries({ queryKey: ['patientBrain', patientId] })
-    },
+    onSuccess: refresh,
   })
 
   const addLoopMutation = useMutation({
@@ -45,185 +107,65 @@ export function OpenLoopsModal({ isOpen, onClose, patientId }: OpenLoopsModalPro
     onSuccess: () => {
       setNewDesc('')
       setShowAddForm(false)
-      queryClient.invalidateQueries({ queryKey: ['openLoops', patientId] })
-      queryClient.invalidateQueries({ queryKey: ['patientBrain', patientId] })
+      refresh()
     },
   })
 
-  if (!isOpen) return null
-
-  const displayedLoops = loops.filter(l => {
-    if (filter === 'pending') return l.status === 'pending' || l.status === 'overdue'
-    if (filter === 'completed') return l.status === 'completed'
-    return true
-  })
+  const lists = {
+    pending: loops?.filter(isStillOpen),
+    completed: loops?.filter(loop => loop.status === 'completed'),
+    all: loops,
+  }
+  const shown = lists[filter]
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div
-        className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="text-amber-400 font-bold text-base">🔄</span>
-            <div>
-              <h2 className="text-sm font-bold text-white tracking-tight">Clinical Open Loops</h2>
-              <p className="text-xs text-slate-400">Track pending orders, referrals, and repeat tests</p>
+    <Modal open={isOpen} onClose={onClose} title="Things still open" sub="Tests, referrals and follow-ups that are not closed yet" keepOpen={showAddForm && !!newDesc}
+      footer={showAddForm ? <>
+        <button type="button" className="btn" onClick={() => setShowAddForm(false)}>Cancel</button>
+        <button type="submit" form="open-item-form" className="btn btn-primary" disabled={!newDesc.trim() || addLoopMutation.isPending}>{Icons.check}{addLoopMutation.isPending ? 'Saving…' : 'Save item'}</button>
+      </> : <button type="button" className="btn" onClick={() => setShowAddForm(true)}>{Icons.plus}Add item</button>}>
+
+      {showAddForm && (
+        <form id="open-item-form" className="mb-5 space-y-3" onSubmit={event => {
+          event.preventDefault()
+          if (newDesc.trim()) addLoopMutation.mutate()
+        }}>
+          <Field label="What needs to happen" required>
+            <input className="input" autoFocus placeholder="Repeat HbA1c, review MRI report" value={newDesc} onChange={event => setNewDesc(event.target.value)} />
+          </Field>
+          <Field label="Kind">
+            <select className="input" value={newType} onChange={event => setNewType(event.target.value)}>
+              <option value="investigation">Test</option>
+              <option value="referral">Referral</option>
+              <option value="follow_up">Follow-up</option>
+              <option value="medication_review">Medicine review</option>
+            </select>
+          </Field>
+          <div role="group" aria-labelledby="open-item-due">
+            <span id="open-item-due" className="field-label">Due in</span>
+            <div className="flex flex-wrap gap-2">
+              {TIMES.map(([days, label]) => <button key={days} type="button" className="pick" aria-pressed={newDays === days} onClick={() => setNewDays(days)}>{label}</button>)}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            {Icons.x}
-          </button>
-        </div>
+          {addLoopMutation.isError && <Notice tone="alert" role="alert">Could not save this item. Try again.</Notice>}
+        </form>
+      )}
 
-        {/* Filter bar */}
-        <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
-          <div className="flex gap-1.5">
-            {(['pending', 'completed', 'all'] as const).map(f => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setFilter(f)}
-                className={cn(
-                  "px-3 py-1 rounded-lg font-semibold capitalize transition-colors cursor-pointer",
-                  filter === f ? "bg-slate-900 text-white shadow-2xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
-                )}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowAddForm(!showAddForm)}
-            className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
-          >
-            {showAddForm ? 'Cancel' : '+ Add Loop'}
-          </button>
-        </div>
-
-        {/* Add Form */}
-        {showAddForm && (
-          <form
-            onSubmit={e => {
-              e.preventDefault()
-              if (newDesc.trim()) addLoopMutation.mutate()
-            }}
-            className="p-3 bg-emerald-50/50 border-b border-emerald-100 text-xs space-y-2.5"
-          >
-            <input
-              type="text"
-              value={newDesc}
-              onChange={e => setNewDesc(e.target.value)}
-              placeholder="What needs to happen? (e.g. Repeat HbA1c, Review MRI report)..."
-              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 focus:outline-hidden focus:border-emerald-600"
-            />
-            <div className="flex items-center gap-2">
-              <select
-                value={newType}
-                onChange={e => setNewType(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-medium"
-              >
-                <option value="investigation">Lab / Investigation</option>
-                <option value="referral">Referral</option>
-                <option value="follow_up">Follow-Up Review</option>
-                <option value="medication_review">Medication Review</option>
-              </select>
-              <select
-                value={newDays}
-                onChange={e => setNewDays(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-medium"
-              >
-                <option value="7">In 1 week</option>
-                <option value="14">In 2 weeks</option>
-                <option value="30">In 1 month</option>
-                <option value="90">In 3 months</option>
-                <option value="180">In 6 months</option>
-              </select>
-              <button
-                type="submit"
-                disabled={!newDesc.trim() || addLoopMutation.isPending}
-                className="px-4 py-1.5 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-600 disabled:opacity-50 cursor-pointer ml-auto"
-              >
-                Save Loop
-              </button>
-            </div>
-          </form>
-        )}
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-2 text-xs">
-          {isLoading ? (
-            <p className="p-6 text-center text-slate-500">Loading open loops…</p>
-          ) : displayedLoops.length === 0 ? (
-            <p className="p-8 text-center text-slate-500 italic">No loops found in this category.</p>
-          ) : (
-            displayedLoops.map(loop => (
-              <div
-                key={loop.id}
-                className={cn(
-                  "p-3 rounded-xl border flex items-center justify-between gap-3",
-                  loop.status === 'completed' ? "bg-slate-50 border-slate-200 opacity-75" :
-                  loop.is_overdue ? "bg-rose-50/70 border-rose-200" :
-                  "bg-white border-slate-200 shadow-2xs"
-                )}
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-slate-900">{loop.description}</span>
-                    {loop.is_overdue && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white">
-                        {loop.days_overdue}d Overdue
-                      </span>
-                    )}
-                    {loop.status === 'completed' && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                        Completed
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5 flex gap-2">
-                    <span>Expected: {loop.expected_date || 'N/A'}</span>
-                    <span>•</span>
-                    <span className="capitalize">{loop.type}</span>
-                    {loop.completion_note && (
-                      <>
-                        <span>•</span>
-                        <span className="text-emerald-700 font-medium">{loop.completion_note}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {loop.status !== 'completed' && (
-                  <button
-                    type="button"
-                    onClick={() => closeLoopMutation.mutate(loop.id)}
-                    disabled={closeLoopMutation.isPending}
-                    className="shrink-0 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300 font-semibold text-[11px] transition-colors cursor-pointer"
-                  >
-                    ✓ Complete
-                  </button>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-semibold text-xs hover:bg-slate-700 transition-colors cursor-pointer"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+      <Tabs label="Show" className="mb-1 px-0" value={filter} onChange={setFilter} items={[
+        { key: 'pending', label: 'Still open', count: lists.pending?.length },
+        { key: 'completed', label: 'Done', count: lists.completed?.length },
+        { key: 'all', label: 'All', count: lists.all?.length },
+      ]} />
+      {closeLoopMutation.isError && <Notice tone="alert" role="alert" className="my-3">Could not mark it as done. Try again.</Notice>}
+      {isError && <LoadError what={loops ? 'the latest list, this one may be out of date' : 'the list'} onRetry={() => void refetch()} className="mx-0 my-3" />}
+      {isLoading ? <Loading rows={3} label="Loading open items…" className="px-0" />
+        : shown && <OpenItems loops={shown}
+          empty={<Empty title={filter === 'pending' ? 'Nothing is open' : filter === 'completed' ? 'Nothing closed yet' : 'No items yet'} sub={filter === 'completed' ? undefined : 'Tests, referrals and follow-ups you add here stay on this list until someone closes them.'} />}
+          action={loop => loop.status !== 'completed' && (
+            <button type="button" className="btn btn-sm flex-none" aria-label={`Mark as done: ${loop.description}`} disabled={closeLoopMutation.isPending} onClick={() => closeLoopMutation.mutate(loop.id)}>
+              {Icons.check}{closeLoopMutation.isPending && closeLoopMutation.variables === loop.id ? 'Saving…' : 'Mark as done'}
+            </button>
+          )} />}
+    </Modal>
   )
 }

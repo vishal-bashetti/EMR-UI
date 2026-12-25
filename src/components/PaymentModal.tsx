@@ -1,54 +1,58 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import type { FormEvent } from 'react'
+import { errorText } from '../utils/errors'
+import { fmtMoney } from '../utils/format'
 import { Icons } from './Icons'
+import { Field, Modal, Notice } from './ui'
 
-export function PaymentModal({
-  invoiceId, onClose, onSave
-}: {
+const MODES = [
+  { value: 'Cash', label: 'Cash' },
+  { value: 'UPI', label: 'UPI' },
+  { value: 'Card', label: 'Card' },
+  { value: 'Insurance', label: 'Insurance' },
+  { value: 'Bank Transfer', label: 'Bank transfer' },
+]
+
+export function PaymentModal({ invoiceId, amount, patientName, isSaving, error, onClose, onSave }: {
   invoiceId: number
+  amount?: number
+  patientName?: string
+  isSaving?: boolean
+  /** The last try was not saved. The dialog stays open, so nothing has to be typed again. */
+  error?: unknown
   onClose: () => void
   onSave: (data: { status: string; payment_mode: string; transaction_id: string }) => void
 }) {
+  const formId = useId()
   const [mode, setMode] = useState('Cash')
   const [txn, setTxn] = useState('')
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (isSaving) return
+    onSave({ status: 'Paid', payment_mode: mode, transaction_id: txn })
+  }
+
   return (
-    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[60] p-4" onClick={e => e.stopPropagation()}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50">
-          <h2 className="text-sm font-bold text-slate-900">Payment Details</h2>
-          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-white rounded-lg transition-colors">
-            {Icons.x}
-          </button>
-        </div>
-        <div className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5">Mode of Payment *</label>
-            <select
-              className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-              value={mode}
-              onChange={e => setMode(e.target.value)}
-            >
-              <option value="Cash">Cash</option>
-              <option value="Card">Card</option>
-              <option value="UPI">UPI</option>
-              <option value="Insurance">Insurance</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5">Transaction ID / Cheque No (Optional)</label>
-            <input
-              className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-              value={txn}
-              onChange={e => setTxn(e.target.value)}
-              placeholder="e.g. TXN123456789"
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <button onClick={onClose} className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-xl font-medium">Cancel</button>
-            <button onClick={() => onSave({ status: 'Paid', payment_mode: mode, transaction_id: txn })} className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl">Confirm Payment</button>
+    <Modal size="sm" title="Collect payment" sub={patientName ? `${patientName}, invoice ${invoiceId}` : `Invoice ${invoiceId}`} keepOpen={isSaving || !!txn} onClose={() => { if (!isSaving) onClose() }} footer={<>
+      <button type="button" onClick={onClose} disabled={isSaving} className="btn">Cancel</button>
+      <button type="submit" form={formId} disabled={isSaving} className="btn btn-primary">{Icons.check}{isSaving ? 'Saving…' : 'Save payment'}</button>
+    </>}>
+      <form id={formId} onSubmit={submit} className="grid gap-4">
+        {amount !== undefined && <p className="text-2xl font-semibold tabular-nums">{fmtMoney(amount)}</p>}
+        <div role="group" aria-label="Paid by">
+          <p className="field-label" aria-hidden="true">Paid by</p>
+          <div className="flex flex-wrap gap-2">
+            {MODES.map(({ value, label }) => (
+              <button key={value} type="button" className="pick" aria-pressed={mode === value} data-autofocus={value === 'Cash' || undefined} onClick={() => setMode(value)}>{label}</button>
+            ))}
           </div>
         </div>
-      </div>
-    </div>
+        <Field label="Transaction ID or cheque number (optional)">
+          <input className="input" value={txn} onChange={event => setTxn(event.target.value)} autoComplete="off" />
+        </Field>
+        {!!error && !isSaving && <Notice tone="alert" role="alert">{errorText(error, 'The payment was not saved.')}</Notice>}
+      </form>
+    </Modal>
   )
 }
