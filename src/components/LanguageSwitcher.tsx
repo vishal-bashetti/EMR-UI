@@ -9,7 +9,7 @@ export default function LanguageSwitcher({ compact }: { compact?: boolean }) {
   const next = SUPPORTED_LANGUAGES[(SUPPORTED_LANGUAGES.findIndex(item => item.code === current) + 1) % SUPPORTED_LANGUAGES.length]
 
   if (compact) return (
-    <button type="button" className="nav-item" title={next.label} aria-label={`${t('language.label')}: ${next.label}`} onClick={() => void i18n.changeLanguage(next.code)}>
+    <button type="button" className="nav-item" aria-label={`${t('language.label')}: ${next.label}`} onClick={() => void i18n.changeLanguage(next.code)}>
       {Icons.language}<span className="nav-label" lang={next.code}>{next.label}</span>
     </button>
   )

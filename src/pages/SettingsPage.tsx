@@ -88,7 +88,15 @@ export default function SettingsPage() {
   }
 
   const page = (children: ReactNode) => <div className="page"><PageHead title={t('settings.title')} />{children}</div>
-  if (isPending) return page(<Sheet><Loading rows={5} label="Loading your permissions…" /></Sheet>)
+  if (isPending) return page(
+    <div className="grid items-start gap-4 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-6">
+      <div aria-hidden="true" className="grid gap-4 max-lg:hidden">
+        {GROUPS.map(group => <div key={group.title} className="grid gap-[25px] px-3 pt-1 pb-2.5"><span className="skeleton h-3 w-20" />{group.sections.map(section => <span key={section.key} className="skeleton h-3.5 w-32" />)}</div>)}
+      </div>
+      <span aria-hidden="true" className="skeleton h-[68px] lg:hidden" />
+      <Sheet title={<span aria-hidden="true" className="skeleton h-4 w-40" />}><Loading rows={8} label="Loading your permissions…" /></Sheet>
+    </div>,
+  )
   if (!me && isError) return page(<LoadError what="your permissions" onRetry={() => void refetch()} className="mx-0" />)
   if (!active) return page(<Sheet><p role="alert" className="p-5">You do not have permission to change settings.</p></Sheet>)
 

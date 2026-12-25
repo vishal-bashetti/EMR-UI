@@ -122,7 +122,7 @@ function OpenLoops({ isOpen, onClose, patientId }: OpenLoopsModalProps) {
     <Modal open={isOpen} onClose={onClose} title="Things still open" sub="Tests, referrals and follow-ups that are not closed yet" keepOpen={showAddForm && !!newDesc}
       footer={showAddForm ? <>
         <button type="button" className="btn" onClick={() => setShowAddForm(false)}>Cancel</button>
-        <button type="submit" form="open-item-form" className="btn btn-primary" disabled={!newDesc.trim() || addLoopMutation.isPending}>{addLoopMutation.isPending ? 'Saving…' : 'Save item'}</button>
+        <button type="submit" form="open-item-form" className="btn btn-primary" disabled={!newDesc.trim() || addLoopMutation.isPending}>{Icons.check}{addLoopMutation.isPending ? 'Saving…' : 'Save item'}</button>
       </> : <button type="button" className="btn" onClick={() => setShowAddForm(true)}>{Icons.plus}Add item</button>}>
 
       {showAddForm && (
@@ -163,7 +163,7 @@ function OpenLoops({ isOpen, onClose, patientId }: OpenLoopsModalProps) {
           empty={<Empty title={filter === 'pending' ? 'Nothing is open' : filter === 'completed' ? 'Nothing closed yet' : 'No items yet'} sub={filter === 'completed' ? undefined : 'Tests, referrals and follow-ups you add here stay on this list until someone closes them.'} />}
           action={loop => loop.status !== 'completed' && (
             <button type="button" className="btn btn-sm flex-none" aria-label={`Mark as done: ${loop.description}`} disabled={closeLoopMutation.isPending} onClick={() => closeLoopMutation.mutate(loop.id)}>
-              {closeLoopMutation.isPending && closeLoopMutation.variables === loop.id ? 'Saving…' : 'Mark as done'}
+              {Icons.check}{closeLoopMutation.isPending && closeLoopMutation.variables === loop.id ? 'Saving…' : 'Mark as done'}
             </button>
           )} />}
     </Modal>

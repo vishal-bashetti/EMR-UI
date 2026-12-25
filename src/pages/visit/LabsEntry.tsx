@@ -70,7 +70,7 @@ export function LabsEntry({ finished, ordered, tests, packages, onTests, onPacka
   const total = chosen.reduce((sum, item) => sum + (item.price || 0), 0)
 
   return (
-    <Entry id="labs" mark="Ix" title="Lab tests" tools={!!past?.length && <button type="button" className="btn btn-quiet btn-sm" aria-expanded={showPast} onClick={() => setShowPast(!showPast)}>{showPast ? 'Hide past results' : `Past results (${past.length})`}</button>}>
+    <Entry id="labs" mark="Ix" title="Lab tests" tools={!!past?.length && <button type="button" className="btn btn-quiet btn-sm" aria-expanded={showPast} onClick={() => setShowPast(!showPast)}>{Icons.clock}{showPast ? 'Hide past results' : `Past results (${past.length})`}</button>}>
       {showPast && past && <Results items={past} />}
       {finished.length > 0 && <>
         <p className="mb-1.5 text-sm text-mute">Results in for this visit</p>

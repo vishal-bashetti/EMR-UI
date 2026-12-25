@@ -284,7 +284,7 @@
   "billing": {
     "title": "Billing",
     "totalInvoices": "{{count}} total invoices",
-    "createInvoice": "Create invoice",
+    "createInvoice": "Create bill",
     "collectedRevenue": "Collected",
     "paidInvoices": "{{count}} paid invoices",
     "outstanding": "Outstanding",
@@ -300,7 +300,7 @@
     "itemCount_other": "{{count}} items",
     "noInvoices": "No invoices",
     "noInvoicesSub": "Invoices appear here when lab tests are completed.",
-    "modalTitle": "Create invoice",
+    "modalTitle": "Create bill",
     "modalSubtitle": "Add billing items for this patient",
     "patient": "Patient",
     "selectPatient": "Select patient…",

@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppointmentStatuses, useCreateAppointmentStatus } from '../../hooks/useAppointments'
 import { Icons } from '../../components/Icons'
-import { Empty, Field, Loading, LoadError, Sheet } from '../../components/ui'
-import { FormModal } from './parts'
+import { Empty, Field, Sheet } from '../../components/ui'
+import { FormModal, NotLoaded } from './parts'
+import { counted } from './helpers'
 
 function StatusModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
@@ -23,10 +24,9 @@ export default function StatusesSection({ canEdit }: { canEdit: boolean }) {
   const statuses = useAppointmentStatuses()
   const [adding, setAdding] = useState(false)
   return (
-    <Sheet title={statuses.data ? t('settings.statusesCount', { count: statuses.data.length }) : t('settings.tabStatuses')} sub="The choices when someone sets the status of an appointment."
+    <Sheet title={counted(t('settings.statusesCount', { count: statuses.data?.length ?? 0 }), !!statuses.data)} sub="The choices when someone sets the status of an appointment."
       actions={canEdit && <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>{Icons.plus}{t('settings.addStatus')}</button>}>
-      {statuses.isPending ? <Loading rows={4} label="Loading statuses…" />
-        : statuses.isError ? <LoadError what="the statuses" onRetry={() => void statuses.refetch()} />
+      {!statuses.data ? <NotLoaded query={statuses} what="the statuses" rows={5} />
         : statuses.data.length === 0 ? <Empty title={t('settings.noStatuses')} />
         : (
           <table className="data-table">

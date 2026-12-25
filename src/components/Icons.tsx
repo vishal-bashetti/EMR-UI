@@ -9,7 +9,7 @@ const people = <><circle cx="9" cy="8" r="4" /><path d="M2 21v-1a6 6 0 0 1 6-6h2
 const note = <path d="M6 2h9l5 5v15H6zM14 2v6h6M10 13h6M10 17h6" />
 const bars = <path d="M4 21V10M10 21V4M16 21v-8M21 21H3" />
 
-/** One icon set: 18px, one line weight. Icons are decoration; the button or link carries the name. */
+/** One icon set: 18px, one line weight. One meaning per icon, the same on every screen (docs/design-system.md has the list). */
 export const Icons = {
   today: draw(<><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M3 9h18M8 2v4M16 2v4M8 14l2.5 2.5L16 12" /></>),
   calendar: draw(calendar),
@@ -28,6 +28,7 @@ export const Icons = {
   dashboard: draw(<><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>),
   logout: draw(<path d="M9 21H4V3h5M16 17l5-5-5-5M21 12H9" />),
   search: draw(<><circle cx="11" cy="11" r="7" /><path d="m21 21-4.5-4.5" /></>),
+  grip: draw(<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" />, 3),
   plus: draw(<path d="M12 5v14M5 12h14" />, 2),
   minus: draw(<path d="M6 12h12" />, 2),
   x: draw(<path d="M18 6 6 18M6 6l12 12" />),
@@ -38,6 +39,16 @@ export const Icons = {
   chevronRight: draw(<path d="m9 5 7 7-7 7" />, 2),
   chevronDown: draw(<path d="m5 9 7 7 7-7" />, 2),
   arrowLeft: draw(<path d="m15 5-7 7 7 7" />, 2),
+  walkIn: draw(<><circle cx="13" cy="4" r="2" /><path d="M7 12l2-4 4-1 2 4 3 1M12.5 7.5 11 14l4 3v5M11 14l-1 4-3 4" /></>),
+  bag: draw(<><path d="M5 8h14l1 13H4z" /><path d="M9 11V7a3 3 0 0 1 6 0v4" /></>),
+  userPlus: draw(<><circle cx="10" cy="8" r="4" /><path d="M3 21v-1a6 6 0 0 1 6-6h2q1.5 0 2.8.7M18.5 14.5v6M15.5 17.5h6" /></>),
+  userCheck: draw(<><circle cx="10" cy="8" r="4" /><path d="M3 21v-1a6 6 0 0 1 6-6h2q1.5 0 2.8.7M15 18l2.5 2.5L22 15.5" /></>),
+  calendarPlus: draw(<>{calendar}<path d="M12 12v6M9 15h6" /></>),
+  rupee: draw(<path d="M6 4h12M6 9h12M6 14h3.5a5 5 0 0 0 0-10M6 14l8 7" />, 2),
+  undo: draw(<path d="M9 21h5a6 6 0 0 0 0-12H4M8.5 4.5 4 9l4.5 4.5" />),
+  ban: draw(<><circle cx="12" cy="12" r="9" /><path d="m5.7 5.7 12.6 12.6" /></>),
+  lock: draw(<><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>),
+  copy: draw(<><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></>),
   user: draw(<><circle cx="12" cy="8" r="4" /><path d="M4 21v-1a7 7 0 0 1 7-6h2a7 7 0 0 1 7 6v1" /></>),
   clock: draw(<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>),
   trash: draw(<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 11v6M14 11v6" />),

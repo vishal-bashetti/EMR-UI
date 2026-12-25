@@ -7,7 +7,7 @@ import { can, consultationPath, localDate, worklistStage } from '../utils/workfl
 import { ageSex, fmtTime, patientName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
 import { Icons } from './Icons'
-import { Empty, Loading, LoadError, Notice, PageHead, SearchBox, Sheet, ShowMore } from './ui'
+import { Empty, LoadError, Loading, Notice, PageHead, PageLoading, SearchBox, Sheet, ShowMore } from './ui'
 import type { Appointment, User } from '../types'
 
 const PAGE = 30
@@ -63,7 +63,7 @@ export function ConsultationPatientPicker() {
   const patients = usePatients(query || undefined, { enabled: allowed, placeholderData: keepPreviousData })
   const waiting = useWaitingPatients(me)
 
-  if (userPending) return <div className="page"><Loading rows={6} label="Loading your permissions…" /></div>
+  if (userPending) return <PageLoading label="Loading your permissions…" shape="list" />
   if (!allowed) return <div className="page"><Notice tone="warn" role="alert">You do not have permission to start consultations.</Notice></div>
 
   const looking = patients.isPlaceholderData || search.trim() !== query
@@ -71,8 +71,8 @@ export function ConsultationPatientPicker() {
 
   return (
     <div className="page max-w-4xl">
-      <PageHead title="New consultation" sub="Choose the patient. Then pick their appointment or add a walk-in.">
-        <Link to="/visits/new" className="btn">Back to daily consultations</Link>
+      <PageHead title="New consultation" sub={can(me, 'manage_appointments') ? 'Choose the patient. Then pick their appointment or add a walk-in.' : 'Choose the patient. Then pick their appointment.'}>
+        <Link to="/visits/new" className="btn">{Icons.arrowLeft}Back to daily consultations</Link>
       </PageHead>
 
       <Sheet label="Choose a patient">
@@ -92,15 +92,15 @@ export function ConsultationPatientPicker() {
           </section>
         )}
 
-        {patients.isPending ? <Loading rows={6} label="Loading patients…" />
+        {patients.isPending ? <Loading shape="list" rows={6} label="Loading patients…" />
           : patients.isError ? <LoadError what="patients" onRetry={() => void patients.refetch()} />
           : found.length === 0 ? (
             <Empty title={query ? 'No patients match your search.' : 'No patients yet'}
               sub={query.includes(' ') ? 'The search looks at one name at a time. Try only the first name, only the last name, or the phone number.' : undefined}
-              action={can(me, 'manage_patients') && <Link className="btn" to="/patients?action=new">Register a new patient</Link>} />
+              action={can(me, 'manage_patients') && <Link className="btn" to="/patients?action=new">{Icons.userPlus}Register a new patient</Link>} />
           ) : (
-            <section aria-labelledby="picker-all" aria-busy={looking} className={cn(looking && 'opacity-60')}>
-              <h3 id="picker-all" aria-live="polite" className="px-5 pt-2 pb-2 max-md:px-4">{looking ? 'Looking…' : query ? `${plural(found.length, 'patient')} found` : 'All patients'}</h3>
+            <section aria-labelledby="picker-all" aria-busy={looking} className={cn(looking && 'is-updating')}>
+              <h3 id="picker-all" aria-live="polite" className="px-5 pt-2 pb-2 max-md:px-4">{query ? `${plural(found.length, 'patient')} found` : 'All patients'}</h3>
               <ul className="divide-y divide-line border-t border-line">
                 {found.slice(0, visibleCount).map(patient => (
                   <StartRow key={patient.id} to={`/visits/new?patient_id=${patient.id}&doctor_id=${me?.id}`} name={patientName(patient)}

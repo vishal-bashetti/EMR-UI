@@ -63,10 +63,10 @@ function VisitDetail({ patientId, visit, canAmend, onPrint, onCorrect, onSendOrd
     )}
     {visit.amendments?.map(item => <div key={item.id} className="mt-3.5 rounded-md bg-well px-3.5 py-2.5"><p className="font-semibold">Correction, {fmtDateTime(utc(item.created_at))}</p><p className="text-mute">{item.reason}</p><p className="mt-1 whitespace-pre-line">{item.note}</p></div>)}
     <div className="mt-3.5 -ml-2 flex flex-wrap gap-1">
-      {canAmend && !signed && encounter.status !== 'Cancelled' && <Link to={`/visits/new?patient_id=${patientId}&edit=true&encounter_id=${encounter.id}${encounter.appointment_id ? `&appointment_id=${encounter.appointment_id}` : ''}&doctor_id=${encounter.doctor_id}`} className="btn btn-sm ml-2">Continue the note</Link>}
+      {canAmend && !signed && encounter.status !== 'Cancelled' && <Link to={`/visits/new?patient_id=${patientId}&edit=true&encounter_id=${encounter.id}${encounter.appointment_id ? `&appointment_id=${encounter.appointment_id}` : ''}&doctor_id=${encounter.doctor_id}`} className="btn btn-sm ml-2">{Icons.stethoscope}Continue the note</Link>}
       {onPrint && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onPrint(visit, 'report')}>{Icons.print}Print report</button>}
       {onPrint && medicinesOf(visit).length > 0 && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onPrint(visit, 'prescription')}>{Icons.print}Print prescription</button>}
-      {canAmend && encounter.status === 'Completed' && onCorrect && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onCorrect(visit)}>Add a correction</button>}
+      {canAmend && encounter.status === 'Completed' && onCorrect && <button type="button" className="btn btn-quiet btn-sm" onClick={() => onCorrect(visit)}>{Icons.edit}Add a correction</button>}
     </div>
   </>
 }
@@ -112,7 +112,7 @@ export function UnifiedPatientTimeline({ patientId, visits = [], labs = [], canA
                   <button type="button" aria-expanded={open} aria-controls={`${event.id}-detail`} className="grid w-full grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-3 px-5 py-3 text-left hover:bg-well max-md:grid-cols-[52px_minmax(0,1fr)_auto] max-md:px-4" onClick={() => setToggled(now => ({ ...now, [event.id]: !open }))}>
                     <span className="text-mute tabular-nums">{fmtShortDate(event.date)}</span>
                     <span className="min-w-0"><span className="block font-semibold">{title}</span>{sub && <span className="block truncate text-sm text-mute">{sub}</span>}</span>
-                    <span className="flex items-center gap-3"><span className="max-sm:hidden">{visit ? <VisitStatus status={isSigned(visit) ? 'Signed' : visit.encounter.status === 'Cancelled' || visit.encounter.status === 'No Show' ? visit.encounter.status : visit.encounter.status === 'Waiting' ? 'Waiting for results' : 'Draft'} /> : <VisitStatus status={(event as { labs: LabResult[] }).labs.every(lab => lab.status === 'Completed') ? 'Done' : 'Waiting for results'} />}</span>
+                    <span className="flex items-center gap-3">{visit && isSigned(visit) ? <span className="status status-ok">{Icons.lock}<span className="max-sm:sr-only">Signed</span></span> : <span className="max-sm:hidden">{visit ? <VisitStatus status={visit.encounter.status === 'Cancelled' || visit.encounter.status === 'No Show' ? visit.encounter.status : visit.encounter.status === 'Waiting' ? 'Waiting for results' : 'Draft'} /> : <VisitStatus status={(event as { labs: LabResult[] }).labs.every(lab => lab.status === 'Completed') ? 'Done' : 'Waiting for results'} />}</span>}
                       <span className={open ? 'rotate-180 text-mute' : 'text-mute'}>{Icons.chevronDown}</span></span>
                   </button>
                   {open && (
@@ -145,7 +145,7 @@ export function LabTable({ patientId, labs, onEdit, showDate }: { patientId: num
             {showDate && <td className="whitespace-nowrap" data-label="Ordered">{fmtDate(utc(lab.ordered_date))}</td>}
             <td className="whitespace-nowrap max-md:-ml-2">
               <span className="flex items-center justify-end max-md:justify-start"><LabTestGraph patientId={patientId} testName={lab.test_name} referenceRange={lab.reference_range} unit={lab.unit} />
-              {onEdit && <button type="button" className="btn btn-quiet btn-sm" aria-label={`${lab.result_value ? 'Change' : 'Enter'} the result of ${lab.test_name}`} onClick={() => onEdit(lab)}>{lab.result_value ? 'Change' : 'Enter result'}</button>}</span>
+              {onEdit && <button type="button" className="btn btn-quiet btn-sm" aria-label={`${lab.result_value ? 'Change' : 'Enter'} the result of ${lab.test_name}`} onClick={() => onEdit(lab)}>{Icons.edit}{lab.result_value ? 'Change' : 'Enter result'}</button>}</span>
             </td>
           </tr>
         ))}

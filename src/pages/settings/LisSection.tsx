@@ -41,7 +41,7 @@ function Connection({ status, onTest, testing, testFailed }: { status: LISStatus
           <dt className="text-mute">Status</dt><dd role="status">{state}</dd>
           {facts.map(([label, value]) => <div key={label} className="contents"><dt className="text-mute">{label}</dt><dd className="break-all">{value}</dd></div>)}
         </dl>
-        {status.configured && <button type="button" className="btn btn-sm" disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test connection'}</button>}
+        {status.configured && <button type="button" className="btn btn-sm" disabled={testing} onClick={onTest}>{Icons.refresh}{testing ? 'Testing…' : 'Test connection'}</button>}
       </div>
       {advice && <Notice tone="warn" className="mt-4">{advice}</Notice>}
       {testFailed && <p role="alert" className="field-error">Could not run the test. The status above may be old.</p>}
@@ -79,8 +79,8 @@ export default function LisSection({ canConnect, onUnsaved }: { canConnect: bool
 
   return (
     <Sheet title={t('settings.tabLis')} sub="Connects your lab's own system (LIS). Its tests and prices replace the Lab Catalog here, orders go to it and results come back.">
-      {status.isPending ? <Loading rows={3} label="Loading the connection…" />
-        : status.isError ? <LoadError what="the lab system connection" onRetry={() => void status.refetch()} />
+      {status.isPending ? <Loading rows={7} label="Loading the connection…" />
+        : !status.data ? <LoadError what="the lab system connection" onRetry={() => void status.refetch()} />
         : <>
           <Connection status={status.data} onTest={() => checkHealth.mutate()} testing={checkHealth.isPending} testFailed={checkHealth.isError} />
           {!canConnect ? <p className="border-t border-line px-5 py-4 text-mute">Only someone who can manage users can connect or disconnect the lab system.</p> : (
@@ -92,15 +92,15 @@ export default function LisSection({ canConnect, onUnsaved }: { canConnect: bool
                 <Field label="Integration key" required hint="Starts with lis_. To take access away, withdraw the key in the lab system." error={problem}><input type="password" className="input" autoComplete="new-password" value={apiKey} onChange={event => setApiKey(event.target.value.trim())} /></Field>
                 {connect.isError && <Notice tone="alert" role="alert">{errorText(connect.error, 'Could not connect the lab system. Check the address, the key and the network.')}</Notice>}
                 <div className="flex flex-wrap gap-2">
-                  <button type="submit" className="btn btn-primary" disabled={connect.isPending || !!problem}>{connect.isPending ? 'Checking the connection…' : configured ? 'Save key and reconnect' : 'Connect lab system'}</button>
-                  {configured && <button type="button" className="btn btn-danger" onClick={() => setDisconnecting(true)}>Disconnect</button>}
+                  <button type="submit" className="btn btn-primary" disabled={connect.isPending || !!problem}>{Icons.check}{connect.isPending ? 'Checking the connection…' : configured ? 'Save key and reconnect' : 'Connect lab system'}</button>
+                  {configured && <button type="button" className="btn btn-danger" onClick={() => setDisconnecting(true)}>{Icons.ban}Disconnect</button>}
                 </div>
               </div>
             </form>
           )}
         </>}
       {disconnecting && (
-        <ConfirmModal title="Disconnect the lab system?" save="Disconnect" done="Lab system disconnected" onClose={() => setDisconnecting(false)}
+        <ConfirmModal icon={Icons.ban} title="Disconnect the lab system?" save="Disconnect" done="Lab system disconnected" onClose={() => setDisconnecting(false)}
           onSave={async () => { await disconnect.mutateAsync(); setTypedHost(null) }} failed="Could not disconnect the lab system.">
           <p>Orders and results stop, and this app goes back to its own list of lab tests. Links between patients and the lab system and past orders are kept, so you can connect again with a valid key.</p>
         </ConfirmModal>

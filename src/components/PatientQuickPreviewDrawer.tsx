@@ -4,6 +4,7 @@ import { ageOf, ageSex, fmtDate, patientName } from '../utils/format'
 import { can } from '../utils/workflow'
 import { Modal } from './ui'
 import type { Patient } from '../types'
+import { Icons } from './Icons'
 
 interface PatientQuickPreviewDrawerProps {
   patient: Patient | null
@@ -34,8 +35,8 @@ export function PatientQuickPreviewDrawer({ patient, onClose, onDelete, deleteLa
 
   return (
     <Modal placement="side" size="sm" title={patientName(patient)} sub={ageSex(patient)} closeLabel="Close Preview" onClose={onClose} footer={<>
-      <Link to={`/patients/${patient.id}`} onClick={onClose} className="btn">Open chart</Link>
-      {can(me, 'manage_clinical') && <Link to={`/visits/new?patient_id=${patient.id}`} onClick={onClose} className="btn btn-primary">Start consultation</Link>}
+      <Link to={`/patients/${patient.id}`} onClick={onClose} className="btn">{Icons.clipboard}Open chart</Link>
+      {can(me, 'manage_clinical') && <Link to={`/visits/new?patient_id=${patient.id}`} onClick={onClose} className="btn btn-primary">{Icons.stethoscope}Start consultation</Link>}
     </>}>
       <dl className="divide-y divide-line">
         {facts.map(({ label, value }) => (
@@ -45,7 +46,7 @@ export function PatientQuickPreviewDrawer({ patient, onClose, onDelete, deleteLa
           </div>
         ))}
       </dl>
-      {onDelete && <div className="border-t border-line pt-4"><button type="button" onClick={() => onDelete(patient)} className="btn btn-danger btn-sm">{deleteLabel}</button></div>}
+      {onDelete && <div className="border-t border-line pt-4"><button type="button" onClick={() => onDelete(patient)} className="btn btn-danger btn-sm">{Icons.trash}{deleteLabel}</button></div>}
     </Modal>
   )
 }

@@ -1,11 +1,13 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { ToastContainer } from 'react-toastify'
 import 'react-toastify/dist/ReactToastify.css'
 import ProtectedRoute from './components/ProtectedRoute'
 import Layout, { IndexRedirect } from './components/Layout'
 import { lazy, Suspense } from 'react'
 import { workspacePages } from './workspacePages'
+import { queryClient } from './queryClient'
+import { Tooltips } from './components/Tooltips'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const DashboardPage = lazy(workspacePages['/dashboard'])
@@ -22,21 +24,11 @@ const AdminAppointmentsPage = lazy(workspacePages['/admin-appointments'])
 const ReportsPage = lazy(workspacePages['/reports'])
 const MessagesPage = lazy(workspacePages['/messages'])
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      staleTime: 60_000,              // 1 min — data stays fresh without constant refetch
-      refetchOnWindowFocus: false,    // opt-in per query where needed
-      refetchInterval: false,         // disable global polling
-    },
-  },
-})
-
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastContainer position="bottom-center" autoClose={4000} hideProgressBar />
+      <ToastContainer position="top-center" autoClose={4000} hideProgressBar />
+      <Tooltips />
       <BrowserRouter>
         <Suspense fallback={<div role="status" className="flex h-dvh items-center justify-center text-mute">Loading your workspace…</div>}>
           <Routes>

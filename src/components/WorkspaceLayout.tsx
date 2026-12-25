@@ -17,7 +17,9 @@ import { can } from '../utils/workflow'
 import { GlobalSearchModal } from './GlobalSearchModal'
 import { QuickAddMenu } from './QuickAddMenu'
 import HeaderClock from './HeaderClock'
-import { Loading, Modal } from './ui'
+import { Modal, PageLoading } from './ui'
+import { useChartPreload } from '../hooks/useChartPreload'
+import { remember, remembered } from '../utils/remember'
 import { preloadWhenIdle, preloadWorkspacePage } from '../workspacePages'
 import type { User } from '../types'
 
@@ -85,7 +87,9 @@ export default function WorkspaceLayout() {
   const { t } = useTranslation()
   const { data: me, isPending: loadingNavigation, isError: navigationFailed, refetch: reloadNavigation } = useMe()
   const seesPatients = can(me, 'view_patients')
-  const { data: clinic } = useClinic()
+  const { data: loadedClinic } = useClinic()
+  const [lastClinic] = useState(() => remembered<{ name?: string; logo_path?: string | null }>('clinic'))
+  const clinic = loadedClinic ?? lastClinic
   const { data: inbox } = useInbox({ enabled: !!me })
   const queryClient = useQueryClient()
   const logout = useAuthStore(s => s.logout)
@@ -96,6 +100,9 @@ export default function WorkspaceLayout() {
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const { pathname, search } = useLocation()
   useWebSocket()
+  useChartPreload(me)
+
+  useEffect(() => { if (loadedClinic) remember('clinic', { name: loadedClinic.name, logo_path: loadedClinic.logo_path }) }, [loadedClinic])
 
   useEffect(() => {
     const handleGlobalShortcuts = (event: KeyboardEvent) => {
@@ -156,25 +163,25 @@ export default function WorkspaceLayout() {
       <aside className="app-nav print:hidden">
         <div className="app-brand">
           <img src={logo} alt="" onError={event => { if (!event.currentTarget.src.endsWith('/logo.png')) event.currentTarget.src = '/logo.png' }} />
-          <span>{clinic?.name || 'SKFB EMR'}</span>
+          <span>{clinic?.name || (loadedClinic ? 'SKFB EMR' : '')}</span>
         </div>
         <nav aria-label="Main navigation" className="flex flex-col gap-0.5">
-          {loadingNavigation && <Loading rows={6} label="Loading navigation…" className="px-1 py-0" />}
+          {loadingNavigation && <div role="status"><span className="sr-only">Loading navigation…</span>{Array.from({ length: 6 }, (_, row) => <span key={row} aria-hidden="true" className="nav-item mb-0.5"><span className="skeleton size-[18px]" /><span className="nav-label skeleton h-3 w-20" /></span>)}</div>}
           {navigationFailed && !me && <button type="button" className="link px-2.5 text-left" onClick={() => void reloadNavigation()}>Retry loading navigation</button>}
           {items.map(({ to, label, icon, gap }) => (
-            <NavLink key={to} to={to} title={narrow ? label : undefined} aria-label={label} aria-current={isActive(to) ? 'page' : undefined} className={cn('nav-item', gap && 'mt-3.5')}
+            <NavLink key={to} to={to} aria-label={label} aria-current={isActive(to) ? 'page' : undefined} className={cn('nav-item', gap && 'mt-3.5')}
               onPointerEnter={() => void preloadWorkspacePage(to)} onFocus={() => void preloadWorkspacePage(to)}>
               {icon}<span className="nav-label">{label}</span>{count(to)}
             </NavLink>
           ))}
         </nav>
         <div className="mt-auto flex flex-col gap-0.5 pt-4">
-          {me && <div className="nav-label px-2.5 pb-1.5"><p className="truncate text-base font-semibold">{personName(me.username)}</p><p className="truncate text-sm text-mute">{me.role?.name || 'Clinician'}</p></div>}
+          {me && <div className="nav-person px-2.5 pb-1.5"><p className="truncate text-base font-semibold">{personName(me.username)}</p><p className="truncate text-sm text-mute">{me.role?.name || 'Clinician'}</p></div>}
           <LanguageSwitcher compact />
-          {!isNote && <button type="button" className="nav-item nav-collapse" onClick={toggleNarrow} aria-expanded={!isNarrow} aria-label={isNarrow ? 'Widen the menu' : 'Shrink the menu'} title={isNarrow ? 'Widen the menu' : undefined}>
-            {Icons.sidebar}<span className="nav-label">Shrink menu</span>
+          {!isNote && <button type="button" className="nav-item nav-collapse" onClick={toggleNarrow} aria-expanded={!isNarrow} aria-label={isNarrow ? 'Widen the menu' : 'Shrink the menu'}>
+            {Icons.sidebar}<span className="nav-label">{isNarrow ? 'Widen' : 'Shrink menu'}</span>
           </button>}
-          <button type="button" className="nav-item" onClick={handleLogout} title={narrow ? t('nav.signOut', 'Sign out') : undefined}>{Icons.logout}<span className="nav-label">{t('nav.signOut', 'Sign out')}</span></button>
+          <button type="button" className="nav-item" onClick={handleLogout}>{Icons.logout}<span className="nav-label">{t('nav.signOut', 'Sign out')}</span></button>
         </div>
       </aside>
 
@@ -186,12 +193,12 @@ export default function WorkspaceLayout() {
           <div className="ml-auto flex items-center gap-2">
             {isMutating > 0 && <span role="status" className="hidden items-center gap-2 text-sm text-mute md:flex"><span className="size-1.5 animate-pulse rounded-full bg-pen" />Saving…</span>}
             <HeaderClock />
-            <button type="button" className="btn btn-icon" aria-label={themeLabel} title={themeLabel} onClick={toggleTheme}>{theme === 'dark' ? Icons.sun : Icons.moon}</button>
+            <button type="button" className="btn btn-icon" aria-label={themeLabel} data-tip={themeLabel} onClick={toggleTheme}>{theme === 'dark' ? Icons.sun : Icons.moon}</button>
             <div className="hidden md:block"><QuickAddMenu onOpenNewPatient={() => navigate('/patients?action=new')} /></div>
           </div>
         </div>
         <div className="app-page print:block print:overflow-visible">
-          <Suspense fallback={<Loading rows={5} label="Loading page…" />}>
+          <Suspense fallback={<PageLoading />}>
             <Outlet />
           </Suspense>
         </div>

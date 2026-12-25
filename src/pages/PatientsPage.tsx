@@ -11,7 +11,8 @@ import { can } from '../utils/workflow'
 import { ageSex, fmtDate, patientName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
 import { PatientQuickPreviewDrawer } from '../components/PatientQuickPreviewDrawer'
-import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, SearchBox, Sheet, ShowMore } from '../components/ui'
+import { Empty, Field, LoadError, Loading, Modal, Notice, PageHead, PageLoading, SearchBox, Sheet, ShowMore } from '../components/ui'
+import { Icons } from '../components/Icons'
 import type { Patient } from '../types'
 
 interface PatientFormState {
@@ -161,7 +162,7 @@ export default function PatientsPage() {
     setSearchParams(next, { replace: true })
   }
 
-  if (permissionsPending) return <div className="page"><Loading rows={6} label="Loading your permissions…" /></div>
+  if (permissionsPending) return <PageLoading label="Loading your permissions…" />
   if (!canViewPatients) return <div className="page"><Notice tone="warn" role="alert">You do not have permission to view patients.</Notice></div>
 
   const looking = isLoading || isPlaceholderData || search !== debouncedSearch
@@ -174,25 +175,25 @@ export default function PatientsPage() {
   return (
     <div className="page">
       <PageHead title={t('patients.title')}>
-        {canCreatePatients && <button type="button" onClick={() => setForm(true)} className="btn btn-primary">{t('patients.newPatient')}</button>}
+        {canCreatePatients && <button type="button" onClick={() => setForm(true)} className="btn btn-primary">{Icons.userPlus}{t('patients.newPatient')}</button>}
       </PageHead>
 
       <Sheet label="Patients">
         <div className="p-5 pb-2 max-md:p-4 max-md:pb-2">
           <PatientSearch value={search} onChange={setSearch} onEnter={() => { if (only) navigate(`/patients/${only.id}`) }} placeholder={t('patients.searchPlaceholder')} />
           <p aria-live="polite" className="mt-3 text-mute">
-            {looking ? 'Looking…' : isError ? '' : only ? '1 patient found. Press Enter to open the chart.' : debouncedSearch ? `${plural(rows.length, 'patient')} found` : `${plural(rows.length, 'patient')}, newest first`}
+            {isLoading ? 'Looking…' : isError ? '' : only ? '1 patient found. Press Enter to open the chart.' : debouncedSearch ? `${plural(rows.length, 'patient')} found` : `${plural(rows.length, 'patient')}, newest first`}
           </p>
         </div>
 
-        {isLoading ? <Loading rows={8} label="Loading patients…" />
+        {isLoading ? <Loading shape="table" rows={8} label="Loading patients…" />
           : isError ? <LoadError what="patients" onRetry={() => void refetch()} />
           : rows.length === 0 ? (
             <Empty title={t('patients.noneFound')}
               sub={debouncedSearch.trim().includes(' ') ? 'The search looks at one name at a time. Try only the first name, only the last name, or the phone number.' : t('patients.noneFoundSub')}
               action={debouncedSearch && <button type="button" onClick={() => setSearch('')} className="btn">Clear the search</button>} />
           ) : (
-            <table className={cn('data-table is-cards', looking && 'opacity-60')} aria-busy={looking}>
+            <table className={cn('data-table is-cards', looking && 'is-updating')} aria-busy={looking}>
               <thead>
                 <tr><th>{t('patients.colPatient')}</th><th>Age and sex</th><th>OPD number</th><th>{t('patients.colContact')}</th><th>{t('patients.colBloodGroup')}</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
@@ -206,7 +207,7 @@ export default function PatientsPage() {
                       <td data-label="OPD" className="tabular-nums">{patient.opd_number || <span className="text-mute">None, patient ID {patient.id}</span>}</td>
                       <td data-label="Phone" className="tabular-nums">{patient.contact_number || <span className="text-mute">Not recorded</span>}</td>
                       <td className="card-hide">{patient.blood_group || <span className="text-mute">Not recorded</span>}</td>
-                      <td className="card-side"><span className="flex justify-end"><button type="button" onClick={() => setPreviewPatient(patient)} className="btn btn-sm" aria-label={`Preview ${name}`}>Preview</button></span></td>
+                      <td className="card-side"><span className="flex justify-end"><button type="button" onClick={() => setPreviewPatient(patient)} className="btn btn-sm" aria-label={`Quick look at ${name}`}>{Icons.eye}Quick look</button></span></td>
                     </tr>
                   )
                 })}
@@ -226,7 +227,7 @@ export default function PatientsPage() {
       {confirmDelete && (
         <Modal size="sm" title={t('patients.deleteTitle')} onClose={() => setConfirmDelete(null)} footer={<>
           <button type="button" onClick={() => setConfirmDelete(null)} className="btn">{t('common.cancel')}</button>
-          <button type="button" onClick={() => { remove.mutate(confirmDelete.id, { onSuccess: () => { toast.success('Patient deleted') } }); setConfirmDelete(null); setPreviewPatient(null) }} className="btn btn-danger">{t('common.delete')}</button>
+          <button type="button" onClick={() => { remove.mutate(confirmDelete.id, { onSuccess: () => { toast.success('Patient deleted') } }); setConfirmDelete(null); setPreviewPatient(null) }} className="btn btn-danger">{Icons.trash}{t('common.delete')}</button>
         </>}>
           <p>{t('patients.deleteConfirm', { name: patientName(confirmDelete) })}</p>
         </Modal>

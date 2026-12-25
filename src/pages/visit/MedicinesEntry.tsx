@@ -71,7 +71,7 @@ function MedicineRow({ row, index, copied, allergies, repeated, isNewName, onCha
             else if (/^[1-9][0-9]*$/.test(value) && Number(value) <= 2147483647) onChange({ duration_days: Number(value) })
           }} />
         </div>
-        <button type="button" className="x-btn" aria-label={`Remove ${name}`} title={`Remove ${name}`} onClick={onRemove}>{Icons.x}</button>
+        <button type="button" className="x-btn" aria-label={`Remove ${name}`} data-tip={`Remove ${name}`} onClick={onRemove}>{Icons.x}</button>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         <input className={cn('input input-ghost min-w-48 flex-1', !old && 'text-pen')} aria-label={`Note for the patient about ${name}`} value={row.details ?? ''} onChange={event => onChange({ details: event.target.value })} placeholder="Add a note for the patient" />
@@ -129,8 +129,8 @@ export function MedicinesEntry({ rows, setRows, allergies, copied, onPrint, onHi
 
   return (
     <Entry id="prescriptions" mark="Rx" title={t('visit.prescriptions')} tools={<>
-      <button type="button" className="btn btn-quiet btn-sm" onClick={onHistory}>Medicine history</button>
-      {onPrint && <button type="button" className="btn btn-quiet btn-sm" onClick={onPrint}>Print</button>}
+      <button type="button" className="btn btn-quiet btn-sm" onClick={onHistory}>{Icons.clock}Medicine history</button>
+      {onPrint && <button type="button" className="btn btn-quiet btn-sm" onClick={onPrint}>{Icons.print}Print</button>}
     </>}>
       {rows.map((row, index) => (
         <MedicineRow key={index} row={row} index={index} copied={copied} allergies={allergies}

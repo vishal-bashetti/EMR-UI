@@ -8,8 +8,10 @@ import { login } from '../api/auth'
 import { getMe } from '../api/users'
 import { useClinic } from '../hooks/useSettings'
 import useAuthStore from '../store/authStore'
+import { remember } from '../utils/remember'
 import { Field, Notice } from '../components/ui'
 import { preloadWorkspacePage } from '../workspacePages'
+import { Icons } from '../components/Icons'
 
 export default function LoginPage() {
   const { t } = useTranslation()
@@ -21,7 +23,7 @@ export default function LoginPage() {
   const { setTokens, setUser } = useAuthStore()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: clinic } = useClinic()
+  const { data: clinic, isPending: clinicPending } = useClinic()
 
   // Most people land on Today, so it is ready by the time they have typed their password.
   useEffect(() => { void preloadWorkspacePage('/today') }, [])
@@ -36,7 +38,7 @@ export default function LoginPage() {
       const me = await getMe()
       setUser(me)
       queryClient.clear()
-      queryClient.setQueryData(['me'], me)
+      queryClient.setQueryData(['me'], remember('me', me))
       navigate('/')
     } catch (err) {
       const response = isAxiosError(err) ? err.response : undefined
@@ -57,11 +59,12 @@ export default function LoginPage() {
     <main className="grid min-h-dvh place-items-center bg-page px-4 py-8">
       <div className="w-full max-w-[400px]">
         <div className="mb-5 flex items-center gap-3 px-1">
-          <img src={clinic?.logo_path ? `/api/${clinic.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="" className="size-12 rounded-lg bg-white object-contain"
-            onError={event => { if (!event.currentTarget.src.endsWith('/logo.png')) event.currentTarget.src = '/logo.png' }} />
+          {clinicPending ? <span aria-hidden="true" className="skeleton size-12" /> : <img src={clinic?.logo_path ? `/api/${clinic.logo_path.replace(/\\/g, '/')}` : '/logo.png'} alt="" className="size-12 rounded-lg bg-white object-contain"
+            onError={event => { if (!event.currentTarget.src.endsWith('/logo.png')) event.currentTarget.src = '/logo.png' }} />}
           <div className="min-w-0">
-            <p className="text-lg font-bold">{clinic?.name || t('common.appName')}</p>
-            {place && <p className="line-clamp-2 text-sm text-mute">{place}</p>}
+            {/* Both lines keep their place. Another name first, or a line that comes later, would move the form. */}
+            <p className="min-h-[1lh] text-lg font-bold">{clinicPending ? '' : clinic?.name || t('common.appName')}</p>
+            {(place || clinicPending) && <p className="line-clamp-2 min-h-[1lh] text-sm text-mute">{place}</p>}
           </div>
         </div>
 
@@ -76,11 +79,11 @@ export default function LoginPage() {
             </Field>
             <div className="relative">
               <Field label={t('login.password')}>
-                <input id="login-password" type={isShown ? 'text' : 'password'} className="input pr-20" value={password} onChange={event => setPassword(event.target.value)} required
+                <input id="login-password" type={isShown ? 'text' : 'password'} className="input pr-24" value={password} onChange={event => setPassword(event.target.value)} required
                   autoComplete="current-password" autoCapitalize="none" spellCheck={false} placeholder={t('login.passwordPlaceholder')} />
               </Field>
               <button type="button" className="btn btn-quiet btn-sm absolute right-1 bottom-[3px] max-md:bottom-0.5" aria-controls="login-password"
-                aria-label={isShown ? t('login.hidePassword', 'Hide password') : t('login.showPassword', 'Show password')} onClick={() => setIsShown(!isShown)}>{isShown ? t('login.hide', 'Hide') : t('login.show', 'Show')}</button>
+                aria-label={isShown ? t('login.hidePassword', 'Hide password') : t('login.showPassword', 'Show password')} onClick={() => setIsShown(!isShown)}>{Icons.eye}{isShown ? t('login.hide', 'Hide') : t('login.show', 'Show')}</button>
             </div>
 
             {error && <Notice tone="alert" role="alert">{error}</Notice>}

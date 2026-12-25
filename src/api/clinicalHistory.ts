@@ -50,8 +50,8 @@ export const addHistoryMedication = (patientId: number, data: { drug_name: strin
 export const addHistoryImmunization = (patientId: number, data: { vaccine_name: string; administered_date: string; lot_number: string; site: string; notes: string }) =>
   api.post(`/patients/${patientId}/immunizations`, { ...data, patient_id: patientId }).then(response => response.data)
 
-export const getAllergies = (patientId: number) =>
-  api.get<AllergyRecord[]>(`/patients/${patientId}/allergies`).then(response => response.data)
+export const getAllergies = (patientId: number, options?: { quiet?: boolean }) =>
+  api.get<AllergyRecord[]>(`/patients/${patientId}/allergies`, options).then(response => response.data)
 export const getProblems = (patientId: number) =>
   api.get<ProblemRecord[]>(`/patients/${patientId}/medical_problems`).then(response => response.data)
 export const getMedications = (patientId: number) =>

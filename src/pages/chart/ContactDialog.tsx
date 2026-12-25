@@ -4,6 +4,7 @@ import { useUpdatePatient } from '../../hooks/usePatients'
 import { Field, Modal } from '../../components/ui'
 import { patientName } from '../../utils/format'
 import type { Patient } from '../../types'
+import { Icons } from '../../components/Icons'
 
 export function ContactDialog({ patient, onClose }: { patient: Patient; onClose: () => void }) {
   const update = useUpdatePatient()
@@ -25,7 +26,7 @@ export function ContactDialog({ patient, onClose }: { patient: Patient; onClose:
   }
   return (
     <Modal onClose={onClose} keepOpen title="Contact details" sub={patientName(patient)}
-      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" form="contact" className="btn btn-primary" disabled={update.isPending}>{update.isPending ? 'Saving…' : 'Save details'}</button></>}>
+      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" form="contact" className="btn btn-primary" disabled={update.isPending}>{Icons.check}{update.isPending ? 'Saving…' : 'Save details'}</button></>}>
       <form id="contact" className="grid gap-3.5 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); void save() }}>
         <Field label="Phone"><input data-autofocus {...input('contact_number', 'tel')} /></Field>
         <Field label="Email"><input {...input('email', 'email')} /></Field>

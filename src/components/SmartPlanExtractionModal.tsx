@@ -74,8 +74,8 @@ function PlanOrders({ isOpen, onClose, patientId, visitId, onPlanApplied }: Smar
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         {count
-          ? <button type="button" className="btn btn-primary" onClick={handleCommit} disabled={isCommitting}>{isCommitting ? 'Saving…' : `Save ${plural(count, 'item')}`}</button>
-          : <button type="button" className="btn btn-primary" onClick={handleParse} disabled={!inputText.trim() || isParsing}>{isParsing ? 'Reading…' : 'Find orders'}</button>}
+          ? <button type="button" className="btn btn-primary" onClick={handleCommit} disabled={isCommitting}>{Icons.check}{isCommitting ? 'Saving…' : `Save ${plural(count, 'item')}`}</button>
+          : <button type="button" className="btn btn-primary" onClick={handleParse} disabled={!inputText.trim() || isParsing}>{Icons.search}{isParsing ? 'Reading…' : 'Find orders'}</button>}
       </>}>
       <Field label="Your plan">
         <textarea className="input" rows={3} data-autofocus readOnly={isParsing || isCommitting} placeholder="Continue medicines, repeat HbA1c after 3 months and review" value={inputText}

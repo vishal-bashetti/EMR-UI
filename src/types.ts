@@ -138,6 +138,12 @@ export interface AppointmentInput {
   status: string
 }
 
+/** What is left out stays as it is. */
+export interface AppointmentMove {
+  doctor_id?: number
+  appointment_time?: string
+}
+
 export interface AppointmentsQuery {
   patient_id?: number
   doctor_id?: number

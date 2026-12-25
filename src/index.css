@@ -98,13 +98,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 
 @layer components {
   /* ─── App frame ─── */
   .app { display: grid; grid-template-columns: 204px minmax(0, 1fr); height: 100dvh; overflow: hidden; }
-  .app.is-narrow { grid-template-columns: 64px minmax(0, 1fr); }
+  .app.is-narrow { grid-template-columns: 92px minmax(0, 1fr); }
   .app-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; overflow: hidden auto; scrollbar-width: none; }
   .app-brand { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 6px; margin-bottom: 10px; font-size: 15px; font-weight: 650; line-height: 1.2; }
   .app-brand span { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -114,15 +114,20 @@
   .nav-item[aria-current="page"] { background: var(--sheet); color: var(--ink); font-weight: 600; }
   .nav-item[aria-current="page"] svg { color: var(--pen); }
   .nav-count { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--pen-fill); color: #fff; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
-  .is-narrow .nav-item { position: relative; justify-content: center; min-height: 42px; padding: 0; }
-  .is-narrow .nav-label, .is-narrow .app-brand span { display: none; }
+  /* The narrow menu keeps its words, under the icons: not everyone knows what a flask stands for. */
+  .is-narrow .app-nav { padding-inline: 3px; }
+  .is-narrow .nav-item { position: relative; flex-direction: column; justify-content: center; gap: 2px; min-height: 46px; padding: 5px 1px; font-size: 12px; line-height: 14px; text-align: center; }
+  .is-narrow .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .is-narrow .nav-person, .is-narrow .app-brand span { display: none; }
   .is-narrow .app-brand { justify-content: center; padding: 0; }
-  .is-narrow .nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+  .is-narrow .nav-count { position: absolute; top: 2px; right: 18px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
   .app-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; outline: none; }
   .app-top { display: flex; align-items: center; gap: 10px; padding: 12px 24px 10px 4px; }
   .app-search { display: flex; align-items: center; gap: 10px; flex: 1; max-width: 460px; height: 38px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px; background: var(--sheet); color: var(--faint); font-size: 14px; text-align: left; }
   .app-search:hover { border-color: var(--line-strong); }
-  .app-page { flex: 1; min-height: 0; overflow-y: auto; }
+  .app-page { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+  /* A chart and a note scroll inside their own page. */
+  .app.is-patient .app-page { scrollbar-gutter: auto; }
   /* Every page starts with .page (scrolls inside .app-page). */
   .page { width: 100%; max-width: 1480px; padding: 6px 24px 40px 4px; }
   .page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 16px; padding-bottom: 18px; }
@@ -130,7 +135,7 @@
   .app-phonebar { display: none; }
 
   /* ─── Sheet: a white piece of paper on the grey desk ─── */
-  .sheet { background: var(--sheet); border-radius: 10px; min-width: 0; }
+  .sheet { display: flow-root; background: var(--sheet); border-radius: 10px; min-width: 0; }
   .sheet-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 52px; padding: 12px 20px 10px; }
   .sheet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
   .sheet-pad { padding: 0 20px 18px; }
@@ -147,6 +152,7 @@
   .btn-danger { border-color: var(--line-strong); color: var(--alert); }
   .btn-danger:hover { border-color: var(--alert); background: var(--alert-tint); }
   .btn-sm { min-height: 32px; padding-inline: 11px; font-size: 13px; }
+  .btn-sm:not(.btn-icon) { gap: 6px; } .btn-sm:not(.btn-icon) > svg { width: 16px; height: 16px; }
   .btn-quiet.btn-sm { padding-inline: 8px; }
   .btn-icon { width: 38px; padding: 0; }
   .btn-icon.btn-sm { width: 32px; padding: 0; }
@@ -213,8 +219,9 @@
   .x-btn:hover { background: var(--alert-tint); color: var(--alert); }
   .chip .x-btn { width: 26px; height: 26px; }
   /* Allergy: the only solid red in the app */
-  .allergy { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; border-radius: 3px; background: var(--alert-fill); color: #fff; font-size: 14px; font-weight: 600; line-height: 1.35; }
+  .allergy { display: inline-flex; align-items: center; min-height: 29px; gap: 8px; padding: 5px 11px; border-radius: 3px; background: var(--alert-fill); color: #fff; font-size: 14px; font-weight: 600; line-height: 1.35; }
   .allergy-unknown { padding: 0; background: none; color: var(--warn); font-weight: 550; }
+  .allergy-wait { padding: 0; background: none; color: var(--mute); font-weight: 400; }
   .notice { display: flex; gap: 10px; padding: 11px 13px; border-radius: 7px; background: var(--well); font-size: 14px; }
   .notice svg { margin-top: 1px; }
   .notice-warn { background: var(--warn-tint); } .notice-warn > svg, .notice-warn strong { color: var(--warn); }
@@ -228,7 +235,16 @@
   .dose span:first-child { border-radius: 4px 0 0 4px; }
   .dose span:last-child { border-radius: 0 4px 4px 0; }
 
-  .skeleton { border-radius: 6px; background: var(--band); animation: skeleton 1.4s ease-in-out infinite alternate; }
+  /* Stays invisible for a moment: an answer that comes at once never flashes grey bars. */
+  .skeleton { display: block; border-radius: 5px; background: var(--band); animation: skeleton-wait .18s, skeleton 1.4s .18s ease-in-out infinite alternate; }
+  /* A list that is being brought up to date fades only when that takes a while. */
+  .is-updating { opacity: .55; transition: opacity .2s .25s; }
+
+  .tooltip { position: fixed; z-index: 70; max-width: 260px; padding: 5px 9px; border-radius: 6px; background: var(--ink); color: var(--sheet); font-size: 13px; font-weight: 550; line-height: 1.35; pointer-events: none; animation: fade .1s ease-out; }
+
+  /* ─── Drag and drop (src/hooks/useDragAndDrop.ts) ─── */
+  .is-dragging, .is-dragging * { cursor: grabbing !important; user-select: none; }
+  .drag-label { position: fixed; top: 0; left: 0; z-index: 60; width: max-content; max-width: 280px; padding: 8px 12px; border: 2px solid var(--pen-fill); border-radius: 8px; background: var(--sheet); box-shadow: var(--lift); pointer-events: none; }
 
   /* ─── Dialogs and drawers ─── */
   .overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(15 21 28 / .5); animation: fade .12s ease-out; }
@@ -248,7 +264,7 @@
   .strip { display: flex; align-items: center; gap: 12px 18px; margin: 0 24px 0 4px; padding: 12px 20px; border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--line); background: var(--sheet); }
   .strip .token { font-size: 32px; color: var(--pen); }
   .strip-name { font-size: 19px; font-weight: 650; line-height: 1.25; }
-  .strip-facts { display: flex; flex-wrap: wrap; column-gap: 16px; color: var(--mute); font-size: 14px; }
+  .strip-facts { min-height: 1lh; display: flex; flex-wrap: wrap; column-gap: 16px; color: var(--mute); font-size: 14px; }
   .strip-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .strip-tabs { margin: 0 24px 0 4px; padding: 0 12px; border-radius: 0 0 10px 10px; border-bottom: 0; background: var(--sheet); flex: none; }
   .strip-back { display: none; }
@@ -293,6 +309,7 @@
 @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
 @keyframes skeleton { to { opacity: .45; } }
+@keyframes skeleton-wait { from, to { opacity: 0; } }
 
 /* ─── Tablet: the allergy gets a line of its own instead of being squeezed ─── */
 @media (min-width: 768px) and (max-width: 1023px) {
@@ -305,11 +322,13 @@
 /* ─── Small laptop and tablet: the menu shows icons only ─── */
 @media (max-width: 1279px) {
   @layer components {
-    .app { grid-template-columns: 64px minmax(0, 1fr); }
-    .app .nav-item { position: relative; justify-content: center; min-height: 42px; padding: 0; }
-    .app .nav-label, .app .app-brand span, .nav-collapse { display: none; }
+    .app { grid-template-columns: 92px minmax(0, 1fr); }
+    .app .app-nav { padding-inline: 3px; }
+    .app .nav-item { position: relative; flex-direction: column; justify-content: center; gap: 2px; min-height: 46px; padding: 5px 1px; font-size: 12px; line-height: 14px; text-align: center; }
+    .app .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app .nav-person, .app .app-brand span, .nav-collapse { display: none; }
     .app .app-brand { justify-content: center; padding: 0; }
-    .app .nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+    .app .nav-count { position: absolute; top: 2px; right: 18px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
   }
 }
 
@@ -386,8 +405,9 @@
   }
 }
 
-/* ─── Messages that pop up ─── */
-:root {
+/* ─── Messages that pop up ─── They come from the top: at the bottom they lay over the buttons of a dialog. ─── */
+/* Twice :root, because the library adds its own styles later. */
+:root:root {
   --toastify-color-light: var(--sheet);
   --toastify-text-color-light: var(--ink);
   --toastify-color-info: var(--pen-fill);

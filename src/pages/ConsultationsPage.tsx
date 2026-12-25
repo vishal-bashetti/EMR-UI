@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getAppointments } from '../api/appointments'
+import { cachedAppointments } from '../utils/queryCache'
 import { can, consultationPath, localDate } from '../utils/workflow'
 import { ageSex, fmtDay, fmtTime, patientName, personName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
 import { useMe } from '../hooks/useUsers'
+import { Icons } from '../components/Icons'
 import { Empty, Loading, LoadError, PageHead, SearchBox, Sheet, Tabs, VisitStatus } from '../components/ui'
 import type { Appointment } from '../types'
 
@@ -18,7 +20,7 @@ const noteState = (appointment: Appointment): NoteState => {
 const actions: Record<NoteState, { label: string; spoken: string }> = {
   new: { label: 'Start', spoken: 'Start consultation for' },
   open: { label: 'Resume', spoken: 'Resume consultation for' },
-  finished: { label: 'View record', spoken: 'View the record of' },
+  finished: { label: 'Chart', spoken: 'Open the chart of' },
 }
 
 export default function ConsultationsPage() {
@@ -26,8 +28,10 @@ export default function ConsultationsPage() {
   const [date, setDate] = useState(localDate)
   const [state, setState] = useState<NoteState | 'all'>('all')
   const [search, setSearch] = useState('')
+  const queryClient = useQueryClient()
   const { data: appointments = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['appointments', 'consultations', date],
+    placeholderData: () => cachedAppointments(queryClient, { appointment_date: date }),
     queryFn: async () => {
       // Read every page so busy days are not silently truncated at the API limit.
       const rows = []
@@ -53,9 +57,9 @@ export default function ConsultationsPage() {
   return (
     <div className="page">
       <PageHead title="Consultations" sub={isLoading || isError ? fmtDay(date) : `${fmtDay(date)}: ${plural(appointments.length, 'patient')}, ${plural(count('open'), 'note')} still open`}>
-        {!isToday && <button type="button" onClick={() => setDate(localDate())} className="btn btn-quiet">Back to today</button>}
+        {!isToday && <button type="button" onClick={() => setDate(localDate())} className="btn btn-quiet">{Icons.today}Back to today</button>}
         <input type="date" aria-label="Consultation date" value={date} onChange={event => { if (event.target.value) setDate(event.target.value) }} className="input !w-auto max-md:flex-1" />
-        {can(me, 'manage_clinical') && can(me, 'view_patients') && <Link to="/visits/new?action=start" className="btn btn-primary">New consultation</Link>}
+        {can(me, 'manage_clinical') && can(me, 'view_patients') && <Link to="/visits/new?action=start" className="btn btn-primary">{Icons.stethoscope}New consultation</Link>}
       </PageHead>
 
       <Sheet label="Consultations of the day">
@@ -63,14 +67,14 @@ export default function ConsultationsPage() {
           <SearchBox value={search} onChange={setSearch} label="Search consultations" placeholder="Name, OPD number, phone, token, doctor or status" className="max-w-xl" />
         </div>
         <Tabs label="Show" value={state} onChange={setState} items={[
-          { key: 'all', label: 'All', count: appointments.length },
-          { key: 'new', label: 'Not started', count: count('new') },
-          { key: 'open', label: 'Open notes', count: count('open') },
-          { key: 'finished', label: 'Finished', count: count('finished') },
+          { key: 'all', label: 'All', count: isLoading ? null : appointments.length },
+          { key: 'new', label: 'Not started', count: isLoading ? null : count('new') },
+          { key: 'open', label: 'Open notes', count: isLoading ? null : count('open') },
+          { key: 'finished', label: 'Finished', count: isLoading ? null : count('finished') },
         ]} />
         <p aria-live="polite" className="sr-only">{isLoading || isError ? '' : `${visible.length} of ${plural(appointments.length, 'consultation')} shown`}</p>
 
-        {isLoading ? <Loading rows={6} label="Loading consultations…" />
+        {isLoading ? <Loading shape="table" rows={7} label="Loading consultations…" />
           : isError ? <LoadError what="consultations" onRetry={() => void refetch()} className="mt-5" />
           : visible.length === 0 ? (
             appointments.length
@@ -79,7 +83,7 @@ export default function ConsultationsPage() {
           ) : (
             <table className="data-table is-cards has-lead">
               <thead>
-                <tr><th>Token</th><th>Patient</th><th>Booked</th><th>Phone</th><th>Visit</th><th>Doctor</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
+                <tr><th>Token</th><th>Patient</th><th>Booked</th><th className="max-lg:hidden">Phone</th><th className="max-[819px]:hidden">Visit</th><th>Doctor</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {visible.map(appointment => {
@@ -93,12 +97,12 @@ export default function ConsultationsPage() {
                         <span className="block text-sm text-mute">{[ageSex(appointment.patient), appointment.patient?.opd_number].filter(Boolean).join(', ')}</span>
                       </td>
                       <td data-label="Booked" className="tabular-nums">{fmtTime(appointment.appointment_time)}</td>
-                      <td className="card-hide tabular-nums">{appointment.patient?.contact_number || <span className="text-mute">Not recorded</span>}</td>
-                      <td className="card-hide">{appointment.appointment_type?.name || 'Consultation'}</td>
+                      <td className="tabular-nums max-lg:hidden">{appointment.patient?.contact_number || <span className="text-mute">Not recorded</span>}</td>
+                      <td className="max-[819px]:hidden">{appointment.appointment_type?.name || 'Consultation'}</td>
                       <td data-label="Dr.">{personName(appointment.doctor?.username, '—')}</td>
                       <td><VisitStatus status={appointment.encounter_status === 'Completed' ? 'Completed' : appointment.status} /></td>
                       <td className="card-side">
-                        <Link to={consultationPath(appointment)} className={cn('btn btn-sm', key === 'open' && 'btn-primary', key === 'finished' && 'btn-quiet')} aria-label={`${actions[key].spoken} ${name}`}>{actions[key].label}</Link>
+                        <Link to={consultationPath(appointment)} className={cn('btn btn-sm', key === 'open' && 'btn-primary', key === 'finished' && 'btn-quiet')} aria-label={`${actions[key].spoken} ${name}`}>{key === 'finished' ? Icons.clipboard : Icons.stethoscope}{actions[key].label}</Link>
                       </td>
                     </tr>
                   )

@@ -2,6 +2,7 @@ import api from './axios'
 import type {
   Appointment,
   AppointmentInput,
+  AppointmentMove,
   AppointmentsQuery,
   AppointmentStatusConfig,
   AppointmentStatusInput,
@@ -26,8 +27,12 @@ export const createAppointment = (data: AppointmentInput): Promise<Appointment> 
 export const updateAppointment = (id: number, data: AppointmentInput): Promise<Appointment> =>
   api.put<Appointment>(`/appointments/${id}`, data).then((r) => r.data)
 
+/** To another doctor, another time, or both. The server refuses it once the consultation has started. */
+export const moveAppointment = (id: number, to: AppointmentMove): Promise<Appointment> =>
+  api.put<Appointment>(`/appointments/${id}/move`, to, { quiet: true }).then((r) => r.data)
+
 export const updateAppointmentStatus = (id: number, status: string): Promise<Appointment> =>
-  api.put<Appointment>(`/appointments/${id}/status`, null, { params: { status } }).then((r) => r.data)
+  api.put<Appointment>(`/appointments/${id}/status`, null, { params: { status }, quiet: true }).then((r) => r.data)
 
 export const startAppointment = (id: number): Promise<Appointment> =>
   api.post<Appointment>(`/appointments/${id}/start`).then((r) => r.data)

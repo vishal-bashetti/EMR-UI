@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { useSettled } from '../hooks/useSettled'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { toast } from 'react-toastify'
 import { usePatients } from '../hooks/usePatients'
@@ -64,7 +64,7 @@ function OrderTests({ onClose }: { onClose: () => void }) {
   const [ordered, setOrdered] = useState<string[]>([])
   const [problem, setProblem] = useState('')
 
-  const patients = usePatients(settledSearch || undefined)
+  const patients = usePatients(settledSearch || undefined, { placeholderData: keepPreviousData })
   const catalog = useLabCatalog()
   const combos = useComboCatalog()
   const lisStatus = useLISStatus()
@@ -131,6 +131,8 @@ function OrderTests({ onClose }: { onClose: () => void }) {
   const packages = combos.data?.filter(combo => combo.name.toLowerCase().includes(wanted)) ?? []
   const tests = catalog.data?.filter(test => test.name.toLowerCase().includes(wanted)) ?? []
   const isListFailed = lisStatus.isError || catalog.isError || combos.isError
+  const hasList = !!catalog.data && !!combos.data
+  const isListLoading = catalog.isLoading || combos.isLoading || !hasList
   const reloadList = () => {
     if (lisStatus.isError) void lisStatus.refetch()
     else { void catalog.refetch(); void combos.refetch() }
@@ -144,7 +146,7 @@ function OrderTests({ onClose }: { onClose: () => void }) {
       </div>
       {ordered.includes(key) && <span className="status status-ok">{Icons.check}Ordered</span>}
       <button type="button" className={cn('btn btn-sm', ordered.includes(key) && 'btn-quiet')} disabled={sending !== null} onClick={order} aria-label={`Order ${name}${ordered.includes(key) ? ' again' : ''}`}>
-        {sending === key ? (isLisConfigured ? 'Sending…' : 'Ordering…') : ordered.includes(key) ? 'Order again' : 'Order'}
+        {!ordered.includes(key) && Icons.plus}{sending === key ? (isLisConfigured ? 'Sending…' : 'Ordering…') : ordered.includes(key) ? 'Order again' : 'Order'}
       </button>
     </li>
   )
@@ -161,10 +163,10 @@ function OrderTests({ onClose }: { onClose: () => void }) {
           <Field label="Who is it for?">
             <input type="search" data-autofocus className="input" autoComplete="off" placeholder="Name, phone or OPD number" value={search} onChange={event => { setSearch(event.target.value); setLimit(6) }} />
           </Field>
-          {patients.isPending ? <Loading rows={4} label="Loading patients…" className="px-0" />
+          {patients.isPending ? <Loading shape="list" rows={6} label="Loading patients…" className="mt-2" />
             : !patients.data ? <LoadError what="the patients" onRetry={() => void patients.refetch()} className="mx-0 mt-4" />
             : patients.data.length === 0 ? <p className="py-4 text-mute">{settledSearch ? 'No patient matches.' : 'No patients are registered yet.'}</p>
-            : <ul className="mt-2 divide-y divide-line">
+            : <ul className={cn('mt-2 divide-y divide-line', patients.isPlaceholderData && 'is-updating')} aria-busy={patients.isPlaceholderData}>
                 {patients.data.slice(0, limit).map(item => (
                   <li key={item.id}>
                     <button type="button" className="w-full rounded-md px-2.5 py-2.5 text-left hover:bg-pen-tint" onClick={() => { setPatient(item); setOrdered([]); setProblem('') }}>
@@ -183,18 +185,19 @@ function OrderTests({ onClose }: { onClose: () => void }) {
             <button type="button" className="btn btn-quiet btn-sm" disabled={sending !== null} onClick={() => { setPatient(null); setOrdered([]); setProblem('') }}>Change patient</button>
           </div>
           {problem && <Notice tone="alert" role="alert" className="mb-4">{problem}</Notice>}
-          {isListFailed ? <LoadError what="the list of tests" onRetry={reloadList} className="mx-0" />
-            : catalog.isLoading || combos.isLoading || !catalog.data || !combos.data ? <Loading rows={5} label="Loading the list of tests…" className="px-0" />
-            : <>
+          {isListFailed && <LoadError what={hasList ? 'the latest list of tests, so this one may be out of date' : 'the list of tests'} onRetry={reloadList} className="mx-0" />}
+          {(hasList || !isListFailed) && <>
               <Field label="Test or package">
                 <input type="search" autoFocus autoComplete="off" className="input" placeholder="Type part of the name" value={testSearch} onChange={event => setTestSearch(event.target.value)} />
               </Field>
+              {isListLoading ? <Loading rows={6} label="Loading the list of tests…" className="px-0 pt-6" /> : <>
               {packages.length > 0 && <section aria-label="Packages" className="mt-4"><h3 className="text-mute">Packages</h3>
                 <ul className="divide-y divide-line">{packages.map(combo => row(`combo-${combo.id}`, combo.name, [plural((isLisConfigured ? combo.lis_test_codes : combo.test_ids)?.length ?? 0, 'test'), !isLisConfigured && combo.description, combo.price > 0 && fmtMoney(combo.price)], () => void orderPackage(combo)))}</ul></section>}
               {tests.length > 0 && <section aria-label="Tests" className="mt-4"><h3 className="text-mute">Tests</h3>
                 <ul className="divide-y divide-line">{tests.map(test => row(`test-${test.id}`, test.name, [test.price > 0 && fmtMoney(test.price)], () => void orderTest(test)))}</ul></section>}
               {!packages.length && !tests.length && <p className="py-4 text-mute">{wanted ? 'No test matches.' : 'No tests are set up yet. Add them in Settings.'}</p>}
-            </>}
+              </>}
+          </>}
         </div>
       )}
     </Modal>
@@ -214,10 +217,12 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
 
   const [search, setSearch] = useState('')
   const [openId, setOpenId] = useState<number | null>(null)
-  const [isWriting, setIsWriting] = useState(false)
+  // On a phone the patients and the form take turns.
+  const [writingId, setWritingId] = useState<number | null>(null)
+  const isWriting = writingId !== null
   const [values, setValues] = useState<Record<number, string>>({})
   const [notSaved, setNotSaved] = useState<number[]>([])
-  const [saving, setSaving] = useState<{ patientId: number; current: number; total: number } | null>(null)
+  const [saving, setSaving] = useState<{ group: PendingGroup; current: number; total: number } | null>(null)
   const [deleting, setDeleting] = useState<LabQueueResponseItem | null>(null)
   const form = useRef<HTMLFormElement>(null)
 
@@ -234,10 +239,12 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
   const visible = groups.filter(group => !wanted || [nameOf(group), group.patient?.opd_number, group.patient?.contact_number, ...group.tests.map(test => test.lab_result.test_name)].filter(Boolean).join(' ').toLowerCase().includes(wanted))
   const typed = (tests: LabQueueResponseItem[]) => tests.filter(test => values[test.lab_result.id]?.trim())
 
-  const open = groups.find(group => group.patientId === openId)
+  // While results are being saved the form stays as it is. Otherwise its rows would drop out one by one.
+  const isSaving = saving?.group.patientId === openId
+  const open = isSaving ? saving?.group : groups.find(group => group.patientId === openId)
   if (openId === null && groups.length) setOpenId(groups[0].patientId)
 
-  const isListLoading = catalog.isLoading
+  const isRangeLoading = catalog.isLoading
   const isListFailed = lisStatus.isError || catalog.isError
 
   const save = async (event: FormEvent, group: PendingGroup) => {
@@ -245,28 +252,35 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
     const filled = typed(group.tests)
     if (!filled.length || saving) return
     setNotSaved([])
-    setSaving({ patientId: group.patientId, current: 0, total: filled.length })
-    const failed: number[] = []
+    setSaving({ group, current: 0, total: filled.length })
+    const failed: number[] = [], saved: number[] = []
     for (const [index, { lab_result: result }] of filled.entries()) {
       try {
         await updateLab.mutateAsync({
           id: result.id,
           data: finishedResult(result, { result_value: values[result.id].trim(), ...unitAndRange(result, catalog.data) }),
         })
-        setValues(current => { const next = { ...current }; delete next[result.id]; return next })
+        saved.push(result.id)
       } catch {
         failed.push(result.id)
       }
-      setSaving({ patientId: group.patientId, current: index + 1, total: filled.length })
+      setSaving({ group, current: index + 1, total: filled.length })
     }
     void queryClient.invalidateQueries({ queryKey: ['labResultsByDate'] })
-    await queryClient.invalidateQueries({ queryKey: ['labQueue'] })
+    // What is saved leaves the list now, all at once. A list that was asked for earlier must not bring it back.
+    await queryClient.cancelQueries({ queryKey: ['labQueue'] })
+    queryClient.setQueriesData<LabQueueResponseItem[]>({ queryKey: ['labQueue'] }, items => items?.filter(item => !saved.includes(item.lab_result.id)))
+    void queryClient.invalidateQueries({ queryKey: ['labQueue'] })
+    setValues(current => Object.fromEntries(Object.entries(current).filter(([id]) => !saved.includes(Number(id)))))
     setSaving(null)
     setNotSaved(failed)
-    const done = filled.length - failed.length
+    const done = saved.length
     if (done) toast.success(`${plural(done, 'result')} saved for ${nameOf(group)}`)
-    // All of this patient's tests are in: go on with the next patient.
-    if (done === group.tests.length) { setOpenId(visible.find(other => other.patientId !== group.patientId)?.patientId ?? null); setIsWriting(false) }
+    // All of this patient's tests are in: go on with the next patient, unless someone else was opened meanwhile.
+    if (done === group.tests.length) {
+      setOpenId(current => current === group.patientId ? visible.find(other => other.patientId !== group.patientId)?.patientId ?? null : current)
+      setWritingId(current => current === group.patientId ? null : current)
+    }
   }
 
   // Enter goes to the next field, and only the button saves: a saved result goes to the patient.
@@ -279,12 +293,12 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
 
   const choose = (patientId: number) => {
     setOpenId(patientId)
-    setIsWriting(true)
+    setWritingId(patientId)
     requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[data-result]')?.focus())
   }
 
   if (!isActive) return null
-  if (queue.isPending) return <Loading rows={6} label="Loading the orders…" />
+  if (queue.isPending) return <Loading shape="split" rows={6} label="Loading the orders…" />
   if (!queue.data) return <LoadError what="the lab orders" onRetry={() => void queue.refetch()} className="mt-5" />
 
   return (
@@ -297,7 +311,7 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
             <ul aria-label="Patients with tests waiting for a result" className="divide-y divide-line">
               {visible.slice(0, shown).map(group => {
                 const isOpen = group.patientId === open?.patientId
-                const started = typed(group.tests).length
+                const started = saving?.group.patientId === group.patientId ? 0 : typed(group.tests).length
                 return (
                   <li key={group.patientId}>
                     <button type="button" aria-current={isOpen ? 'true' : undefined} onClick={() => choose(group.patientId)}
@@ -316,7 +330,7 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
 
           {open ? (
             <form key={open.patientId} ref={form} aria-label={`Results for ${nameOf(open)}`} onSubmit={event => void save(event, open)} className={cn('min-w-0 md:overflow-y-auto', !isWriting && 'max-md:hidden')}>
-              <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setIsWriting(false)}>{Icons.chevronLeft}All patients</button>
+              <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setWritingId(null)}>{Icons.chevronLeft}All patients</button>
               <header className="px-5 pt-5 pb-3 max-md:px-4 max-md:pt-1">
                 <h2 className="text-xl"><Link to={`/patients/${open.patientId}`} className="link link-ink !font-bold">{nameOf(open)}</Link></h2>
                 <p className="text-mute">{[patientFacts(open.patient), `${plural(open.tests.length, 'test')} waiting for a result`].filter(Boolean).join(', ')}</p>
@@ -324,7 +338,7 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
               {isListFailed && canWrite && <LoadError what="units and normal ranges. Results saved now may be kept without them" onRetry={() => void (lisStatus.isError ? lisStatus.refetch() : catalog.refetch())} />}
 
               <table className="data-table is-cards">
-                <thead><tr><th>Test</th><th>Result</th><th>Normal</th><th>Ordered</th>{isAdmin && <th><span className="sr-only">Actions</span></th>}</tr></thead>
+                <thead><tr><th>Test</th><th>Result</th><th>Normal</th><th className="md:max-lg:hidden">Ordered</th>{isAdmin && <th><span className="sr-only">Actions</span></th>}</tr></thead>
                 <tbody>
                   {open.tests.map(test => {
                     const { id, test_name, ordered_date } = test.lab_result
@@ -332,21 +346,21 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
                     const value = values[id] ?? ''
                     return (
                       <tr key={id}>
-                        <td className="font-semibold">{test_name}</td>
+                        <td className="font-semibold">{test_name}{/* A tablet has no room for the date column. */}<span className="hidden text-sm font-normal text-mute tabular-nums md:max-lg:block">{fmtDate(utc(ordered_date))}</span></td>
                         <td className="max-md:mt-1">
                           {canWrite ? (
                             <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                              <input data-result className="input w-36 text-lg font-semibold tabular-nums max-md:w-40" autoComplete="off" aria-label={`Result for ${test_name}`} aria-describedby={`normal-${id}`} aria-invalid={notSaved.includes(id) || undefined}
-                                disabled={saving?.patientId === open.patientId} value={value} onChange={event => setValues(current => ({ ...current, [id]: event.target.value }))} onKeyDown={onResultKey} />
+                              <input data-result className="input w-36 text-lg font-semibold tabular-nums max-md:w-40 md:max-lg:w-28" autoComplete="off" aria-label={`Result for ${test_name}`} aria-describedby={`normal-${id}`} aria-invalid={notSaved.includes(id) || undefined}
+                                disabled={isSaving} value={value} onChange={event => setValues(current => ({ ...current, [id]: event.target.value }))} onKeyDown={onResultKey} />
                               {unit && <span className="text-mute">{unit}</span>}
                               <span aria-live="polite"><RangeFlag status={rangeStatus(value, reference_range)} /></span>
                             </span>
                           ) : <span className="text-mute">Waiting for a result</span>}
                           {notSaved.includes(id) && <p role="alert" className="field-error">Not saved. What you typed is still here, try again.</p>}
                         </td>
-                        <td data-label="Normal" id={`normal-${id}`} className="tabular-nums">{reference_range ? <>{reference_range}{unit && <span className="text-mute"> {unit}</span>}</> : <span className="text-mute">{isListLoading ? 'Loading…' : isListFailed ? 'Not loaded' : 'No range set'}</span>}</td>
-                        <td data-label="Ordered" className="text-mute tabular-nums">{fmtDate(utc(ordered_date))}</td>
-                        {isAdmin && <td className="card-side text-right"><button type="button" className="x-btn ml-auto" aria-label={`Delete the order for ${test_name}`} title="Delete this order" onClick={() => setDeleting(test)}>{Icons.trash}</button></td>}
+                        <td data-label="Normal" id={`normal-${id}`} className="tabular-nums">{reference_range ? <>{reference_range}{unit && <span className="text-mute"> {unit}</span>}</> : <span className="text-mute">{isRangeLoading ? <><span className="sr-only">Loading…</span><span aria-hidden="true" className="skeleton h-3.5 w-20" /></> : isListFailed ? 'Not loaded' : 'No range set'}</span>}</td>
+                        <td data-label="Ordered" className="text-mute tabular-nums md:max-lg:hidden">{fmtDate(utc(ordered_date))}</td>
+                        {isAdmin && <td className="card-side text-right"><button type="button" className="x-btn ml-auto" aria-label={`Delete the order for ${test_name}`} data-tip="Delete this order" onClick={() => setDeleting(test)}>{Icons.trash}</button></td>}
                       </tr>
                     )
                   })}
@@ -355,15 +369,15 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
 
               {canWrite && (
                 <footer className="sticky bottom-0 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 rounded-b-[10px] border-t border-line bg-sheet px-5 py-3.5 max-md:px-4">
-                  <p role="status" className="text-mute">{saving?.patientId === open.patientId ? `Saving ${Math.min(saving.current + 1, saving.total)} of ${saving.total}…` : typed(open.tests).length < open.tests.length ? 'Leave a test empty if its result is not ready.' : ''}</p>
-                  <button type="submit" className="btn btn-primary max-md:flex-1" disabled={!typed(open.tests).length || !!saving || isListLoading}>{typed(open.tests).length ? `Save ${plural(typed(open.tests).length, 'result')}` : 'Save results'}</button>
+                  <p role="status" className="text-mute">{isSaving && saving ? `Saving ${Math.min(saving.current + 1, saving.total)} of ${saving.total}…` : typed(open.tests).length < open.tests.length ? 'Leave a test empty if its result is not ready.' : ''}</p>
+                  <button type="submit" className="btn btn-primary max-md:flex-1" disabled={!typed(open.tests).length || !!saving || isRangeLoading}>{Icons.check}{typed(open.tests).length ? `Save ${plural(typed(open.tests).length, 'result')}` : 'Save results'}</button>
                 </footer>
               )}
             </form>
           ) : (
             <div className={cn('p-5', !isWriting && 'max-md:hidden')}>
               <p className="text-mute">Nothing is waiting for this patient any more. Choose another one.</p>
-              <button type="button" className="btn mt-3 md:hidden" onClick={() => setIsWriting(false)}>All patients</button>
+              <button type="button" className="btn mt-3 md:hidden" onClick={() => setWritingId(null)}>{Icons.chevronLeft}All patients</button>
             </div>
           )}
         </div>
@@ -371,7 +385,7 @@ function PendingResults({ isActive, queue, canWrite, isAdmin }: { isActive: bool
 
       <Modal open={!!deleting} onClose={() => { setDeleting(null); deleteLab.reset() }} size="sm" title="Delete this order?" footer={<>
         <button type="button" className="btn" onClick={() => { setDeleting(null); deleteLab.reset() }}>Keep it</button>
-        <button type="button" className="btn btn-danger" disabled={deleteLab.isPending} onClick={() => deleting && deleteLab.mutate(deleting.lab_result.id, { onSuccess: () => { setDeleting(null); toast.success('Order deleted') } })}>Delete order</button>
+        <button type="button" className="btn btn-danger" disabled={deleteLab.isPending} onClick={() => deleting && deleteLab.mutate(deleting.lab_result.id, { onSuccess: () => { setDeleting(null); toast.success('Order deleted') } })}>{Icons.trash}Delete order</button>
       </>}>
         <p>{deleting?.lab_result.test_name} for {patientName(deleting?.patient)}, ordered {fmtDate(utc(deleting?.lab_result.ordered_date))}. This cannot be undone.</p>
         {deleteLab.isError && <Notice tone="alert" role="alert" className="mt-4">The order was not deleted. Try again.</Notice>}
@@ -390,7 +404,7 @@ function FinishedResults({ isActive }: { isActive: boolean }) {
   const [date, setDate] = useState(new Date().toISOString().split('T')[0])
   const [printingId, setPrintingId] = useState<number | null>(null)
 
-  const patients = usePatients(settledSearch, { enabled: isActive && !!settledSearch })
+  const patients = usePatients(settledSearch, { enabled: isActive && !!settledSearch, placeholderData: keepPreviousData })
   const ofPatient = useLabResults(patient?.id, { enabled: isActive })
   const ofDate = useLabResultsByDate(!patient && date ? date : undefined, { enabled: isActive })
   const source = patient ? ofPatient : ofDate
@@ -430,11 +444,11 @@ function FinishedResults({ isActive }: { isActive: boolean }) {
             <SearchBox value={search} onChange={setSearch} label="Or all results of one patient" placeholder="Or all results of one patient" />
             {isSearching && (
               <div className="menu inset-x-0 top-full mt-1 max-h-72 overflow-y-auto">
-                {search !== settledSearch || patients.isPending ? <Loading rows={2} label="Looking for patients…" className="px-2.5 py-2" />
+                {patients.isPending ? <Loading rows={4} label="Looking for patients…" className="px-2.5 py-2" />
                   : !patients.data ? <LoadError what="the patients" onRetry={() => void patients.refetch()} className="mx-0 mb-0" />
                   : patients.data.length === 0 ? <p className="px-2.5 py-2 text-mute">No patient matches.</p>
                   : patients.data.slice(0, 10).map(item => (
-                    <button key={item.id} type="button" className="menu-item" onClick={() => { setPatient(item); setSearch('') }}>
+                    <button key={item.id} type="button" className={cn('menu-item', patients.isPlaceholderData && 'is-updating')} onClick={() => { setPatient(item); setSearch('') }}>
                       <span className="min-w-0"><span className="block truncate font-medium">{patientName(item)}</span><span className="block truncate text-sm text-mute">{patientFacts(item)}</span></span>
                     </button>
                   ))}
@@ -445,7 +459,7 @@ function FinishedResults({ isActive }: { isActive: boolean }) {
       </div>
 
       {!patient && !date ? <Empty title="Choose a date or a patient" className="print:hidden" />
-        : source.isPending ? <Loading rows={5} label="Loading the results…" className="print:hidden" />
+        : source.isPending ? <Loading shape="table" rows={5} label="Loading the results…" className="print:hidden" />
         : !source.data ? <LoadError what="the results" onRetry={() => void source.refetch()} className="print:hidden" />
         : <>
           {source.isError && <LoadError what="the latest results, so this list may be out of date" onRetry={() => void source.refetch()} className="print:hidden" />}
@@ -521,7 +535,7 @@ export default function LabDashboardPage() {
     <div className={cn('page', view === 'queue' && 'md:flex md:h-full md:flex-col')}>
       <div className="print:hidden">
         <PageHead title="Labs" sub={waiting === null ? ' ' : waiting ? `${plural(waiting, 'test')} waiting for a result` : 'No tests are waiting for a result'}>
-          {canOrder && <button type="button" className="btn btn-primary" onClick={() => setOrdering(true)}>{Icons.plus}Order a test</button>}
+          {canOrder && <button type="button" className="btn btn-primary" onClick={() => setOrdering(true)}>{Icons.flask}Order a test</button>}
         </PageHead>
       </div>
       {isOrdering && me && !canOrder && <Notice tone="warn" role="alert" className="mb-4">You do not have permission to order tests.</Notice>}

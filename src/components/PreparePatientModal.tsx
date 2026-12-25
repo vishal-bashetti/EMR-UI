@@ -7,6 +7,7 @@ import { ResultChanges } from './ChangesSinceLastVisitModal'
 import { MedicineChange } from './MedicationIntelligenceModal'
 import { OpenItems } from './OpenLoopsModal'
 import { AllergyTag, Loading, LoadError, Modal } from './ui'
+import { Icons } from './Icons'
 
 interface PreparePatientModalProps {
   isOpen: boolean
@@ -57,7 +58,7 @@ export function PreparePatientModal({ isOpen, onClose, patientId, onAskPG }: Pre
       footer={<button type="button" className="btn" onClick={() => {
         onClose()
         onAskPG("Summarize this patient's clinical trajectory")
-      }}>Ask about this patient</button>}>
+      }}>{Icons.messages}Ask about this patient</button>}>
       <div className="space-y-5">
         <div>
           <AllergyTag records={allergies.data} isPending={allergies.isPending} isError={allergies.isError} detail />

@@ -4,7 +4,8 @@ import { useCreatePermission, useCreateRole, useDeleteRole, usePermissions, useR
 import { Icons } from '../../components/Icons'
 import { Empty, Field, Loading, LoadError, Notice, Sheet } from '../../components/ui'
 import { plural } from '../../utils/format'
-import { ConfirmModal, FormModal } from './parts'
+import { ConfirmModal, FormModal, NotLoaded } from './parts'
+import { counted } from './helpers'
 import { groupPermissions, permissionText, roleSummary } from './permissions'
 import type { Role } from '../../types'
 
@@ -38,8 +39,8 @@ function RoleModal({ role, onClose }: { role?: Role; onClose: () => void }) {
       {role?.name === 'Admin' && <Notice>An Admin can always do everything. The ticks below change nothing for this role.</Notice>}
       <div>
         <h3>{t('settings.permissions')}</h3>
-        {permissions.isPending ? <Loading rows={5} label="Loading permissions…" className="px-0" />
-          : permissions.isError ? <LoadError what="the permissions" onRetry={() => void permissions.refetch()} className="mx-0 mt-2 mb-0" />
+        {permissions.isPending ? <Loading rows={10} label="Loading permissions…" className="px-0" />
+          : !permissions.data ? <LoadError what="the permissions" onRetry={() => void permissions.refetch()} className="mx-0 mt-2 mb-0" />
           : permissions.data.length === 0 ? <p className="mt-1 text-mute">{t('settings.noPermissions')}</p>
           : <div className="mt-1 divide-y divide-line">
             {groupPermissions(permissions.data).map(({ subject, items }) => (
@@ -87,10 +88,9 @@ export default function RolesSection() {
 
   return (
     <div className="grid gap-4">
-      <Sheet title={roles.data ? t('settings.rolesCount', { count: roles.data.length }) : 'Roles'} sub="Each person has one role. It decides what they can see and change."
+      <Sheet title={counted(t('settings.rolesCount', { count: roles.data?.length ?? 0 }), !!roles.data)} sub="Each person has one role. It decides what they can see and change."
         actions={<button type="button" className="btn btn-primary" onClick={() => setEditing('new')}>{Icons.plus}{t('settings.addRole')}</button>}>
-        {roles.isPending ? <Loading rows={4} label="Loading roles…" />
-          : roles.isError ? <LoadError what="the roles" onRetry={() => void roles.refetch()} />
+        {!roles.data ? <NotLoaded query={roles} what="the roles" rows={4} />
           : roles.data.length === 0 ? <Empty title={t('settings.noRoles')} sub="Without a role, a person can sign in but not open anything." />
           : (
             <table className="data-table is-cards">
@@ -106,12 +106,12 @@ export default function RolesSection() {
                         </ul>
                       )}
                     </td>
-                    <td className="num" data-label="People:">{holders(role) ?? '–'}</td>
+                    <td className="num" data-label="People:">{holders(role) ?? (users.isPending ? <span aria-hidden="true" className="skeleton ml-auto h-3.5 w-4" /> : '–')}</td>
                     <td className="card-side">
                       <span className="flex justify-end gap-1.5 max-md:flex-col">
-                        <button type="button" className="btn btn-sm" aria-label={`Edit role ${role.name}`} onClick={() => setEditing(role)}>{t('common.edit')}</button>
+                        <button type="button" className="btn btn-sm" aria-label={`Edit role ${role.name}`} onClick={() => setEditing(role)}>{Icons.edit}{t('common.edit')}</button>
                         {/* Without the Admin role nobody could open Settings to put it back. */}
-                        {role.name !== 'Admin' && <button type="button" className="btn btn-danger btn-sm" aria-label={`Delete role ${role.name}`} onClick={() => setDeleting(role)}>{t('common.delete')}</button>}
+                        {role.name !== 'Admin' && <button type="button" className="btn btn-danger btn-sm" aria-label={`Delete role ${role.name}`} onClick={() => setDeleting(role)}>{Icons.trash}{t('common.delete')}</button>}
                       </span>
                     </td>
                   </tr>
@@ -121,10 +121,10 @@ export default function RolesSection() {
           )}
       </Sheet>
 
-      <Sheet title={permissions.data ? t('settings.permissionsCount', { count: permissions.data.length }) : t('settings.permissions')} sub="The single rights a role is made of."
+      {/* Comes after the roles, so it does not slide down when they arrive. */}
+      {!roles.isPending && <Sheet title={counted(t('settings.permissionsCount', { count: permissions.data?.length ?? 0 }), !!permissions.data)} sub="The single rights a role is made of."
         actions={<button type="button" className="btn" onClick={() => setAddingPermission(true)}>{Icons.plus}Add permission</button>}>
-        {permissions.isPending ? <Loading rows={4} label="Loading permissions…" />
-          : permissions.isError ? <LoadError what="the permissions" onRetry={() => void permissions.refetch()} />
+        {!permissions.data ? <NotLoaded query={permissions} what="the permissions" rows={6} />
           : permissions.data.length === 0 ? <Empty title={t('settings.noPermissions')} />
           : (
             <table className="data-table">
@@ -140,12 +140,12 @@ export default function RolesSection() {
               </tbody>
             </table>
           )}
-      </Sheet>
+      </Sheet>}
 
       {editing && <RoleModal role={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
       {addingPermission && <PermissionModal onClose={() => setAddingPermission(false)} />}
       {deleting && (
-        <ConfirmModal title={`Delete the role ${deleting.name}?`} save="Delete role" done="Role deleted" onClose={() => setDeleting(null)}
+        <ConfirmModal icon={Icons.trash} title={`Delete the role ${deleting.name}?`} save="Delete role" done="Role deleted" onClose={() => setDeleting(null)}
           onSave={() => deleteRole.mutateAsync(deleting.id)} failed="Could not delete the role.">
           {FIXED_NAMES[deleting.name] && <Notice tone="warn">{FIXED_NAMES[deleting.name]}</Notice>}
           <p>{effectOfDeleting(holders(deleting))} This cannot be undone.</p>

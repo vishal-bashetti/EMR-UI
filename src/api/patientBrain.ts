@@ -214,6 +214,7 @@ export async function getChangesSinceLastVisit(patientId: number): Promise<Chang
   return data
 }
 
+export type PatientTrends = Awaited<ReturnType<typeof getPatientTrends>>
 export async function getPatientTrends(patientId: number): Promise<{
   patient_id: number
   lab_trends: MetricTrendItem[]

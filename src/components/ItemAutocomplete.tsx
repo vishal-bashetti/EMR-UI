@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useLabCatalog } from '../hooks/useLabResults'
 import { useAppointmentTypes } from '../hooks/useAppointments'
+import { useMe } from '../hooks/useUsers'
+import { can } from '../utils/workflow'
 import { fmtMoney } from '../utils/format'
 import { Combo } from './Combo'
 
@@ -21,7 +23,9 @@ export function ItemAutocomplete({ value, onChange, onSelect, className, placeho
     return () => clearTimeout(timer)
   }, [value])
 
-  const labs = useLabCatalog(debouncedValue)
+  // The server keeps the lab list from people who do not see clinical records. They still get the appointment types.
+  const { data: me } = useMe()
+  const labs = useLabCatalog(debouncedValue, { enabled: can(me, 'view_clinical') })
   const types = useAppointmentTypes(debouncedValue)
 
   const wanted = value ? value.toLowerCase() : ''

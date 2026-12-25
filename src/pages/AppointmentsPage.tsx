@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent, PointerEvent, ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'react-toastify'
+import type { Id } from 'react-toastify'
 import { isAxiosError } from 'axios'
 import i18next from 'i18next'
+import { getAppointments } from '../api/appointments'
 import {
   useAppointments,
   useAppointment,
   useCreateAppointment,
+  useMoveAppointment,
   useUpdateAppointment,
   useUpdateAppointmentStatus,
   useDeleteAppointment,
@@ -17,19 +21,21 @@ import {
   useAppointmentTypes,
 } from '../hooks/useAppointments'
 import { usePatient, usePatients, useCreatePatient } from '../hooks/usePatients'
+import { useDragAndDrop } from '../hooks/useDragAndDrop'
 import { useDoctors, useMe } from '../hooks/useUsers'
 import { useSettings } from '../hooks/useSettings'
 import { useClinicClosures, closureReason } from '../hooks/useClinicClosures'
 import type { ClinicClosures } from '../hooks/useClinicClosures'
-import { useCreateInvoice, useInvoices, useUpdateInvoiceStatus } from '../hooks/useBilling'
-import { PaymentModal } from '../components/PaymentModal'
-import { InvoiceModal } from '../components/InvoiceModal'
+import { isPaid, useBillDesk } from '../hooks/useBillDesk'
+import type { BillDesk } from '../hooks/useBillDesk'
+import { BillAction, BillSign } from '../components/BillAction'
 import { Empty, Field, Loading, LoadError, Modal, Notice, PageHead, Segment, VisitStatus } from '../components/ui'
 import { Icons } from '../components/Icons'
-import { can, consultationPath, localDate, worklistStage } from '../utils/workflow'
+import { atFrontDesk, can, consultationPath, localDate, worklistStage } from '../utils/workflow'
 import { ageSex, fmtDate, fmtDay, fmtMoney, fmtShortDate, patientName, personName } from '../utils/format'
 import { cn } from '../utils/cn'
-import type { Appointment, AppointmentInput, AppointmentStatusConfig, AppointmentType, Invoice, Patient, User } from '../types'
+import { errorText } from '../utils/errors'
+import type { Appointment, AppointmentInput, AppointmentMove, AppointmentStatusConfig, AppointmentType, Patient, User } from '../types'
 
 // ─── Dates and times ──────────────────────────────────────────────────────────
 
@@ -96,7 +102,6 @@ const TONE: Record<ReturnType<typeof stageOf>, string> = {
   finished: 'border-line bg-sheet text-mute',
 }
 const isMissed = (row: Appointment) => row.status === 'Cancelled' || row.status === 'No Show'
-const isPaid = (bill: Invoice) => bill.status?.toLowerCase() === 'paid'
 const doctorName = (doctor?: Pick<User, 'username'> | null) => doctor?.username ? `Dr. ${personName(doctor.username)}` : 'Doctor not known'
 
 const facts = (row: Appointment, withDoctor = false) => {
@@ -119,26 +124,16 @@ interface Desk {
   canBook: boolean
   manages: boolean
   clinical: boolean
-  /** May make bills and take payment. */
-  bills: boolean
-  billsState: 'hidden' | 'loading' | 'failed' | 'ready'
-  billOf: (row: Appointment) => Invoice | undefined
+  bills: BillDesk
   open: (id: number) => void
   checkIn: (row: Appointment) => void
-  isCheckingIn: boolean
   failed: { id: number; message: string } | null
-  addBill: (row: Appointment) => void
-  collect: (bill: Invoice, row: Appointment) => void
 }
 
 const canCheckIn = (row: Appointment, desk: Desk) => desk.manages && stageOf(row) === 'scheduled' && dayOf(row) === localDate(desk.now)
+/** The notes belong to the doctor who began them, so the patient stays there. */
+const hasStarted = (row: Appointment) => !!row.encounter_id || stageOf(row) === 'consulting'
 const isOver = (row: Appointment) => stageOf(row) === 'finished' || row.encounter_status === 'Completed'
-
-function BillSign({ bill }: { bill: Invoice }) {
-  return isPaid(bill)
-    ? <span className="status status-ok text-sm">{Icons.check}{fmtMoney(bill.amount)} paid</span>
-    : <span className="text-sm font-medium text-warn">{fmtMoney(bill.amount)} due</span>
-}
 
 /** How far the visit has got, and how long someone has been kept waiting. */
 function Progress({ row, now }: { row: Appointment; now: Date }) {
@@ -164,29 +159,30 @@ function NameButton({ row, desk }: { row: Appointment; desk: Desk }) {
 /** At most two: the next step for the patient, and the money. */
 function BlockActions({ row, desk, narrow }: { row: Appointment; desk: Desk; narrow?: boolean }) {
   const name = patientName(row.patient, `Patient ${row.patient_id}`)
-  const bill = desk.billOf(row)
+  const bill = narrow ? desk.bills.billOf(row) : undefined
   const checkIn = canCheckIn(row, desk)
   const start = !narrow && desk.clinical && !checkIn && !isOver(row) && (stageOf(row) !== 'scheduled' || dayOf(row) === localDate(desk.now))
-  const collect = !narrow && desk.bills && bill && !isPaid(bill)
-  const addBill = !narrow && desk.bills && desk.billsState === 'ready' && !bill && !isMissed(row)
   return (
     <>
-      <span className={cn('relative z-[2] flex flex-wrap items-center gap-1.5', narrow ? 'empty:hidden' : 'max-md:empty:hidden md:min-w-52 md:justify-end')}>
-        {bill && !collect && (!narrow || !isPaid(bill)) && <BillSign bill={bill} />}
-        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} disabled={desk.isCheckingIn} className="btn btn-sm" aria-label={`Check in ${name}`}>Check in</button>}
-        {start && <Link to={consultationPath(row)} className="btn btn-sm" aria-label={`${row.encounter_id ? 'Resume' : 'Start'} consultation for ${name}`}>{row.encounter_id ? 'Resume' : 'Start'}</Link>}
-        {collect && <button type="button" onClick={() => desk.collect(bill, row)} className="btn btn-sm" aria-label={`Collect ${fmtMoney(bill.amount)} from ${name}`}>Collect {fmtMoney(bill.amount)}</button>}
-        {addBill && <button type="button" onClick={() => desk.addBill(row)} className="btn btn-quiet btn-sm" aria-label={`Add bill for ${name}`}>Add bill</button>}
+      <span data-no-drag className={cn('relative z-[2] flex flex-wrap items-center gap-1.5', narrow ? 'empty:hidden' : 'max-md:empty:hidden md:min-w-52 md:justify-end')}>
+        {bill && !isPaid(bill) && <BillSign bill={bill} />}
+        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} className="btn btn-sm" aria-label={`Check in ${name}`}>{Icons.userCheck}Check in</button>}
+        {start && <Link to={consultationPath(row)} className="btn btn-sm" aria-label={`${row.encounter_id ? 'Resume' : 'Start'} consultation for ${name}`}>{Icons.stethoscope}{row.encounter_id ? 'Resume' : 'Start'}</Link>}
+        {!narrow && <BillAction row={row} desk={desk.bills} quiet />}
       </span>
       {desk.failed?.id === row.id && <p role="alert" className="basis-full text-sm text-alert">{desk.failed.message}</p>}
     </>
   )
 }
 
-function DayBlock({ row, desk, slot, narrow }: { row: Appointment; desk: Desk; slot: string; narrow: boolean }) {
+function DayBlock({ row, desk, slot, narrow, isLifted, onPickUp }: {
+  row: Appointment; desk: Desk; slot: string; narrow: boolean
+  isLifted?: boolean; onPickUp?: (press: PointerEvent<HTMLElement>) => void
+}) {
   const time = clock(row.appointment_time)
   return (
-    <div className={cn('relative z-[1] flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md border-l-[3px] py-1.5 pr-2 pl-2.5', TONE[stageOf(row)])}>
+    <div onPointerDown={onPickUp} className={cn('relative z-[1] flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md border-l-[3px] py-1.5 pr-2 pl-2.5', TONE[stageOf(row)], onPickUp && 'select-none pl-7 [-webkit-touch-callout:none]', isLifted && 'opacity-40')}>
+      {onPickUp && <span aria-hidden="true" data-tip="Drag to another doctor or time" className="absolute inset-y-0 left-0 z-[2] grid w-7 cursor-grab place-items-center text-mute hover:text-pen">{Icons.grip}</span>}
       <div className="min-w-0 flex-1 basis-32">
         <p className="flex min-w-0 items-baseline gap-2">{time !== slot && <span className="font-medium tabular-nums">{time}</span>}<NameButton row={row} desk={desk} /></p>
         <p className="truncate text-sm text-mute">{facts(row)}</p>
@@ -219,12 +215,16 @@ interface Column {
   name: string
   head: ReactNode
   closed: string | null
+  /** This doctor can be given more patients. */
+  takes?: boolean
   rows: Appointment[]
 }
 
-function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, desk, onBook }: {
-  label: string; columns: Column[]; slots: string[]; minutes: number; week?: boolean; withDoctor?: boolean; desk: Desk
+function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, isLoading, desk, onBook, onMove }: {
+  label: string; isLoading?: boolean; columns: Column[]; slots: string[]; minutes: number; week?: boolean; withDoctor?: boolean; desk: Desk
   onBook: (date: string, time: string, doctorId?: number) => void
+  /** Without it nothing can be dragged. */
+  onMove?: (row: Appointment, to: AppointmentMove) => void
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const nowRow = useRef<HTMLTableRowElement>(null)
@@ -237,6 +237,23 @@ function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, de
     return slot && minutesOf(time) < minutesOf(slot) + minutes ? slot : time
   }
   const times = [...new Set([...slots, ...columns.flatMap(column => column.rows.map(row => slotOf(clock(row.appointment_time))))])].sort()
+  const cellOf = (column: Column, time: string) => `${column.key}|${time}`
+  /** Where a dragged patient would go. Nothing for the place they are in already. */
+  const destination = (row: Appointment, cell: string | null) => {
+    const time = cell?.split('|')[1], column = columns.find(item => time && cellOf(item, time) === cell)
+    if (!time || !column?.doctorId) return null
+    const isSameDoctor = column.doctorId === row.doctor_id, isSameTime = time === slotOf(clock(row.appointment_time))
+    return isSameDoctor && isSameTime ? null : {
+      name: column.name, time: isSameTime ? clock(row.appointment_time) : time,
+      others: column.rows.filter(other => other.id !== row.id && !isMissed(other) && slotOf(clock(other.appointment_time)) === time).length,
+      to: { ...(!isSameDoctor && { doctor_id: column.doctorId }), ...(!isSameTime && { appointment_time: `${column.date}T${time}:00` }) },
+    }
+  }
+  const { drag, label: dragLabel, pickUp } = useDragAndDrop<Appointment>(scroller, (row, cell) => {
+    const place = destination(row, cell)
+    if (place) onMove?.(row, place.to)
+  })
+  const target = drag && destination(drag.item, drag.over)
   const nowSlot = columns.some(column => column.date === today) ? slotOf(nowTime) : null
 
   useEffect(() => {
@@ -244,9 +261,9 @@ function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, de
   }, [])
 
   return (
-    <div ref={scroller} className="relative hidden max-h-[max(380px,calc(100dvh-280px))] overflow-auto rounded-b-[10px] border-t border-line md:block">
+    <div ref={scroller} aria-busy={isLoading} className="relative hidden max-h-[max(380px,calc(100dvh-280px))] overflow-auto rounded-b-[10px] border-t border-line md:block">
       <table className="w-full table-fixed border-separate border-spacing-0" style={{ minWidth: 64 + columns.length * (week ? 88 : 190) }}>
-        <caption className="sr-only">{label}</caption>
+        <caption className="sr-only">{label}{isLoading && ', loading'}</caption>
         <colgroup><col className="w-16" />{columns.map(column => <col key={column.key} />)}</colgroup>
         <thead className={cn(single && 'sr-only')}>
           <tr>
@@ -269,18 +286,22 @@ function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, de
                 {columns.map(column => {
                   const here = column.rows.filter(row => slotOf(clock(row.appointment_time)) === time)
                   const free = desk.canBook && !column.closed
+                  const cell = cellOf(column, time)
                   const book = () => onBook(column.date, time, column.doctorId)
                   return (
-                    <td key={column.key} className={cn('relative h-11 border-l border-l-line p-1 align-top', edge, column.closed && 'bg-well')}>
+                    <td key={column.key} data-cell={onMove && column.takes && !column.closed ? cell : undefined} className={cn('relative h-11 border-l border-l-line p-1 align-top', edge, column.closed && 'bg-well')}>
                       {nowAt && column.date === today && <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 border-t-2 border-pen" style={nowAt} />}
+                      {target && drag.over === cell && <span aria-hidden="true" className="pointer-events-none absolute inset-0.5 z-[3] rounded-md border-2 border-pen-fill bg-pen-tint/60" />}
+                      {isLoading && index % 4 === 1 && !column.closed && <span aria-hidden="true" className="skeleton h-9" />}
                       {here.length > 0 ? (
                         <div className="flex items-start gap-1">
                           <div className="grid min-w-0 flex-1 gap-1">
-                            {here.map(row => week ? <WeekBlock key={row.id} row={row} desk={desk} slot={time} withDoctor={withDoctor} /> : <DayBlock key={row.id} row={row} desk={desk} slot={time} narrow={!single} />)}
+                            {here.map(row => week ? <WeekBlock key={row.id} row={row} desk={desk} slot={time} withDoctor={withDoctor} /> : <DayBlock key={row.id} row={row} desk={desk} slot={time} narrow={!single} isLifted={drag?.item.id === row.id}
+                              onPickUp={onMove && !column.closed && !FINAL.includes(row.status) && !hasStarted(row) ? pickUp(row) : undefined} />)}
                           </div>
-                          {free && !week && <button type="button" onClick={book} className="btn btn-quiet btn-icon btn-sm" aria-label={`Book another at ${time}, ${column.name}`} title={`Book another at ${time}`}>{Icons.plus}</button>}
+                          {free && !week && <button type="button" onClick={book} className="btn btn-quiet btn-icon btn-sm" aria-label={`Book another at ${time}, ${column.name}`} data-tip={`Book another at ${time}`}>{Icons.plus}</button>}
                         </div>
-                      ) : free && (
+                      ) : free && !drag && (
                         // Not a tab stop: with the keyboard, the button at the top of the page books any time.
                         <button type="button" tabIndex={-1} onClick={book} aria-label={`Book ${time}, ${column.name}`} className="absolute inset-0.5 z-[1] rounded-md px-2.5 text-left text-sm font-medium text-pen opacity-0 hover:bg-pen-tint hover:opacity-100 focus-visible:opacity-100">Book {time}</button>
                       )}
@@ -292,6 +313,12 @@ function TimeGrid({ label, columns, slots, minutes, week, withDoctor = false, de
           })}
         </tbody>
       </table>
+      {drag && createPortal(
+        <div ref={dragLabel} aria-hidden="true" className="drag-label">
+          <span className="block truncate font-semibold">{patientName(drag.item.patient, `Patient ${drag.item.patient_id}`)}</span>
+          {target ? <span className="block text-sm">Move to {target.name}, <span className="tabular-nums">{target.time}</span>{target.others > 0 && <span className="block text-warn">{target.others} already booked then</span>}</span>
+            : <span className="block text-sm text-mute">Drop on a doctor and time</span>}
+        </div>, document.body)}
     </div>
   )
 }
@@ -314,11 +341,11 @@ function DayList({ rows, desk, isToday, withDoctor }: { rows: Appointment[]; des
 
 // ─── Month ────────────────────────────────────────────────────────────────────
 
-function MonthGrid({ days, selected, today, rowsOn, closures, onPick }: {
-  days: string[]; selected: string; today: string; rowsOn: (day: string) => Appointment[]; closures?: ClinicClosures; onPick: (day: string) => void
+function MonthGrid({ days, selected, today, rowsOn, closures, isLoading, onPick }: {
+  isLoading: boolean; days: string[]; selected: string; today: string; rowsOn: (day: string) => Appointment[]; closures?: ClinicClosures; onPick: (day: string) => void
 }) {
   return (
-    <div className="grid grid-cols-7 overflow-hidden rounded-b-[10px] border-t border-line">
+    <div aria-busy={isLoading} className="grid grid-cols-7 overflow-hidden rounded-b-[10px] border-t border-line">
       {days.slice(0, 7).map(day => <div key={day} aria-hidden="true" className="px-2 py-1.5 text-sm text-mute max-md:text-center">{inWords(day, { weekday: 'short' })}</div>)}
       {days.map(day => {
         const rows = rowsOn(day), closed = closureReason(closures, day), isThisMonth = day.slice(0, 7) === selected.slice(0, 7)
@@ -333,6 +360,7 @@ function MonthGrid({ days, selected, today, rowsOn, closures, onPick }: {
             </span>
             {closed && <span className="block w-full truncate text-xs text-warn max-md:text-center md:text-sm">Closed<span className="max-md:sr-only">: {closed}</span></span>}
             <span className="hidden w-full min-w-0 text-sm md:block">
+              {isLoading && isThisMonth && !closed && <span aria-hidden="true" className="skeleton mt-1 h-3 w-4/5" />}
               {rows.slice(0, 2).map(row => <span key={row.id} className={cn('block truncate', isOver(row) && 'text-mute', isMissed(row) && 'line-through')}><span className="tabular-nums">{clock(row.appointment_time)}</span> {patientName(row.patient, `Patient ${row.patient_id}`)}</span>)}
               {rows.length > 2 && <span className="block text-mute">and {rows.length - 2} more</span>}
             </span>
@@ -389,7 +417,7 @@ function PatientPicker({ focus, onPick, onNew }: { focus: boolean; onPick: (pati
           <input type="search" data-autofocus autoFocus={focus} autoComplete="off" className="input" value={search} placeholder={t('appointments.searchPlaceholder')} onChange={event => setSearch(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && search && !isSearching && found[0]) { event.preventDefault(); onPick(found[0]) } }} />
         </Field>
-        {onNew && <button type="button" onClick={() => onNew(search)} className="btn">{Icons.plus}{t('appointments.newPatientBtn')}</button>}
+        {onNew && <button type="button" onClick={() => onNew(search)} className="btn">{Icons.userPlus}{t('appointments.newPatientBtn')}</button>}
       </div>
       {search && (isSearching ? <p role="status" className="pt-3 text-mute">{t('appointments.searching')}</p>
         : patients.isError ? <LoadError what="patients" onRetry={() => void patients.refetch()} className="mx-0 mt-3 mb-0" />
@@ -436,7 +464,7 @@ function NewPatientDialog({ typed, onClose, onSaved }: { typed: string; onClose:
   return (
     <Modal onClose={onClose} title="New patient" keepOpen footer={<>
       <button type="button" onClick={onClose} className="btn">{t('common.back')}</button>
-      <button type="submit" form="new-patient" disabled={create.isPending} className="btn btn-primary">{create.isPending ? t('common.saving') : 'Save patient'}</button>
+      <button type="submit" form="new-patient" disabled={create.isPending} className="btn btn-primary">{Icons.check}{create.isPending ? t('common.saving') : 'Save patient'}</button>
     </>}>
       <form id="new-patient" onSubmit={save} className="grid gap-3.5 sm:grid-cols-2">
         <Field label="First name" required><input data-autofocus {...field('first_name')} /></Field>
@@ -514,7 +542,7 @@ function BookingDialog({ isWalkin, suggested, presetPatientId, doctors, types, s
   return (
     <Modal onClose={onClose} title={isWalkin ? 'Add walk-in' : t('appointments.scheduleTitle')} keepOpen footer={<>
       <button type="button" onClick={onClose} className="btn">{t('common.cancel')}</button>
-      <button type="submit" form="booking" disabled={create.isPending || !!closed} className="btn btn-primary">{create.isPending ? t('common.saving') : action}</button>
+      <button type="submit" form="booking" disabled={create.isPending || !!closed} className="btn btn-primary">{Icons.check}{create.isPending ? t('common.saving') : action}</button>
     </>}>
       {patient ? (
         <div className="mb-4 flex items-center gap-3 border-b border-line pb-4">
@@ -558,13 +586,13 @@ function BookingDialog({ isWalkin, suggested, presetPatientId, doctors, types, s
 
 // ─── One appointment ──────────────────────────────────────────────────────────
 
-function ConfirmDialog({ title, action, keep, isPending, error, onConfirm, onClose, children }: {
-  title: string; action: string; keep: string; isPending: boolean; error?: string | null; onConfirm: () => void; onClose: () => void; children: ReactNode
+function ConfirmDialog({ title, action, icon, keep, isPending, error, onConfirm, onClose, children }: {
+  title: string; action: string; icon?: ReactNode; keep: string; isPending: boolean; error?: string | null; onConfirm: () => void; onClose: () => void; children: ReactNode
 }) {
   return (
     <Modal size="sm" onClose={onClose} title={title} footer={<>
       <button type="button" data-autofocus onClick={onClose} className="btn">{keep}</button>
-      <button type="button" onClick={onConfirm} disabled={isPending} className="btn btn-danger">{action}</button>
+      <button type="button" onClick={onConfirm} disabled={isPending} className="btn btn-danger">{icon}{action}</button>
     </>}>
       <p>{children}</p>
       {error && <Notice tone="alert" role="alert" className="mt-4">{error}</Notice>}
@@ -574,7 +602,7 @@ function ConfirmDialog({ title, action, keep, isPending, error, onConfirm, onClo
 
 function MoveForm({ row, doctors, closures, isPending, onSave, onClose }: {
   row: Appointment; doctors: [number, string][]; closures?: ClinicClosures; isPending: boolean
-  onSave: (change: Pick<AppointmentInput, 'appointment_time' | 'doctor_id'>) => void; onClose: () => void
+  onSave: (to: AppointmentMove) => void; onClose: () => void
 }) {
   const { t } = useTranslation()
   const before = `${dayOf(row)}T${clock(row.appointment_time)}`
@@ -583,19 +611,19 @@ function MoveForm({ row, doctors, closures, isPending, onSave, onClose }: {
   const closed = time !== before ? closureReason(closures, time.slice(0, 10)) : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!closed) onSave({ appointment_time: time === before ? row.appointment_time : `${time}:00`, doctor_id: Number(doctorId) })
+    if (!closed) onSave({ ...(time !== before && { appointment_time: `${time}:00` }), ...(doctorId !== String(row.doctor_id) && { doctor_id: Number(doctorId) }) })
   }
   return (
     <form onSubmit={submit} className="my-4 grid gap-3.5 border-y border-line py-4 sm:grid-cols-2">
       <Field label={t('appointments.dateTimeField')} required error={closed && `Clinic closed: ${closed}. Choose another date.`}>
         <input type="datetime-local" autoFocus className="input" value={time} onChange={event => setTime(event.target.value)} />
       </Field>
-      <Field label={t('appointments.doctor')} required>
-        <select className="input" value={doctorId} onChange={event => setDoctorId(event.target.value)}>{doctors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
+      <Field label={t('appointments.doctor')} required hint={hasStarted(row) ? 'The consultation has started, so the doctor stays the same.' : undefined}>
+        <select className="input" disabled={hasStarted(row)} value={doctorId} onChange={event => setDoctorId(event.target.value)}>{doctors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
       </Field>
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="button" onClick={onClose} className="btn btn-quiet">{t('common.cancel')}</button>
-        <button type="submit" disabled={isPending || !!closed || (time === before && doctorId === String(row.doctor_id))} className="btn">Move appointment</button>
+        <button type="submit" disabled={isPending || !!closed || (time === before && doctorId === String(row.doctor_id))} className="btn">{Icons.check}Move appointment</button>
       </div>
     </form>
   )
@@ -607,6 +635,7 @@ function AppointmentDialog({ id, listed, desk, doctors, statuses, closures, onCl
   const { t } = useTranslation()
   const details = useAppointment(id)
   const save = useUpdateAppointment()
+  const move = useMoveAppointment()
   const remove = useDeleteAppointment()
   const [isMoving, setIsMoving] = useState(false)
   const [asking, setAsking] = useState<string | null>(null)
@@ -625,26 +654,34 @@ function AppointmentDialog({ id, listed, desk, doctors, statuses, closures, onCl
   const when = `${fmtDay(row.appointment_time)}, ${clock(row.appointment_time)}`
   const isFinal = FINAL.includes(row.status)
   const canChange = desk.manages && !isFinal
-  const bill = desk.billOf(row)
+  const { bills } = desk, bill = bills.billOf(row)
   const checkIn = canCheckIn(row, desk)
   const isDeleting = asking === 'delete'
   const status = save.isPending || (save.isSuccess && details.isFetching) ? save.variables.data.status : row.status
 
   const change = async (patch: Partial<AppointmentInput>, done?: string) => {
     try {
+      // At first the dialog shows the copy from the list. What is saved here replaces the appointment, so take the newest.
+      const latest = details.isPlaceholderData ? (await details.refetch({ cancelRefetch: false, throwOnError: true })).data ?? row : row
       await save.mutateAsync({
         id: row.id,
         data: {
-          patient_id: row.patient_id,
-          doctor_id: row.doctor_id,
-          appointment_type_id: row.appointment_type_id ?? row.appointment_type?.id ?? null,
-          appointment_time: row.appointment_time,
-          status: row.status,
+          patient_id: latest.patient_id,
+          doctor_id: latest.doctor_id,
+          appointment_type_id: latest.appointment_type_id ?? latest.appointment_type?.id ?? null,
+          appointment_time: latest.appointment_time,
+          status: latest.status,
           ...patch,
         },
       })
       if (done) toast.success(done)
       setAsking(null)
+    } catch { /* shown in the dialog */ }
+  }
+  const moveTo = async (to: AppointmentMove) => {
+    try {
+      const moved = await move.mutateAsync({ id: row.id, ...to })
+      toast.success(`Appointment moved to ${doctorName(moved.doctor)}, ${fmtDay(moved.appointment_time)}, ${clock(moved.appointment_time)}`)
       setIsMoving(false)
     } catch { /* shown in the dialog */ }
   }
@@ -656,39 +693,40 @@ function AppointmentDialog({ id, listed, desk, doctors, statuses, closures, onCl
       onClose()
     } catch { /* shown in the dialog */ }
   }
-  const ask = (what: string) => { save.reset(); remove.reset(); setAsking(what) }
+  const ask = (what: string) => { save.reset(); move.reset(); remove.reset(); setAsking(what) }
   const saveError = save.isError ? problem(save.error, 'Could not save the change. Try again.') : null
+  const moveError = move.isError ? errorText(move.error, 'The appointment was not moved.') : null
   const deleteError = remove.isError ? problem(remove.error, 'Could not delete the appointment. Try again.') : null
 
   return (
     <Modal onClose={onClose} title={name} keepOpen={isMoving}
       sub={<>{[ageSex(row.patient), row.patient?.dob ? `born ${fmtDate(row.patient.dob)}` : 'date of birth not recorded'].filter(Boolean).join(', ')}{row.patient?.contact_number && <>, <a className="link" href={`tel:${row.patient.contact_number}`}>{row.patient.contact_number}</a></>}</>}
       footer={<>
-        {canChange && <button type="button" onClick={() => ask('delete')} className="btn btn-danger md:mr-auto">{t('common.delete')}</button>}
-        {canChange && <button type="button" onClick={() => ask('Cancelled')} className="btn">Cancel appointment</button>}
+        {canChange && <button type="button" onClick={() => ask('delete')} className="btn btn-danger md:mr-auto md:!px-2.5">{Icons.trash}{t('common.delete')}</button>}
+        {canChange && <button type="button" onClick={() => ask('Cancelled')} className="btn md:!px-2.5">{Icons.ban}Cancel appointment</button>}
         {isOver(row) || !desk.clinical
-          ? <Link to={isOver(row) ? consultationPath(row) : `/patients/${row.patient_id}`} className="btn">Open chart</Link>
-          : <Link to={consultationPath(row)} className={cn('btn', !checkIn && 'btn-primary')}>{row.encounter_id ? 'Resume consultation' : 'Start consultation'}</Link>}
-        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} disabled={desk.isCheckingIn} className="btn btn-primary">Check in</button>}
+          ? <Link to={isOver(row) ? consultationPath(row) : `/patients/${row.patient_id}`} className="btn md:!px-2.5" aria-label={`Open the chart of ${name}`}>{Icons.clipboard}Chart</Link>
+          : <Link to={consultationPath(row)} className={cn('btn md:!px-2.5', !checkIn && 'btn-primary')} aria-label={row.encounter_id ? 'Resume consultation' : 'Start consultation'}>{Icons.stethoscope}{row.encounter_id ? 'Resume' : 'Start'}</Link>}
+        {checkIn && <button type="button" onClick={() => desk.checkIn(row)} className="btn btn-primary md:!px-2.5">{Icons.userCheck}Check in</button>}
       </>}>
       <dl className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 [&>dt]:text-mute">
         <dt>{t('appointments.dateTime')}</dt>
-        <dd className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-semibold">{when}</span>{canChange && !isMoving && <button type="button" onClick={() => { save.reset(); setIsMoving(true) }} className="btn btn-sm">Move</button>}</dd>
+        <dd className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-semibold">{when}</span>{canChange && !isMoving && <button type="button" onClick={() => { save.reset(); move.reset(); setIsMoving(true) }} className="btn btn-sm">{Icons.calendar}Move</button>}</dd>
         <dt>{t('appointments.doctor')}</dt><dd>{doctorName(row.doctor)}</dd>
         <dt>{t('appointments.type')}</dt><dd>{row.appointment_type?.name || t('appointments.general')}</dd>
         {row.token_number && <><dt>Token</dt><dd className="tabular-nums">{row.token_number}</dd></>}
-        {desk.billsState !== 'hidden' && <>
+        {bills.state !== 'hidden' && <>
           <dt>Bill</dt>
           <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {bill ? <BillSign bill={bill} /> : <span className={desk.billsState === 'failed' ? 'text-warn' : 'text-mute'}>{{ loading: 'Checking…', failed: 'Could not load bills', ready: 'None found' }[desk.billsState]}</span>}
-            {desk.bills && bill && !isPaid(bill) && <button type="button" onClick={() => desk.collect(bill, row)} className="btn btn-sm">Collect payment</button>}
-            {desk.bills && desk.billsState === 'ready' && <button type="button" onClick={() => desk.addBill(row)} className={cn('btn btn-sm', bill && 'btn-quiet')}>{bill ? 'Add another bill' : 'Add bill'}</button>}
+            {bill ? <BillSign bill={bill} /> : <span className={bills.state === 'failed' ? 'text-warn' : 'text-mute'}>{{ loading: 'Checking…', failed: 'Could not load bills', ready: 'None found', hidden: '' }[bills.state]}</span>}
+            {bills.canBill && bill && !isPaid(bill) && <button type="button" onClick={() => bills.collect(bill, row)} className="btn btn-sm">{Icons.rupee}Collect payment</button>}
+            {bills.canBill && bills.state === 'ready' && <button type="button" onClick={() => bills.create(row)} className={cn('btn btn-sm', bill && 'btn-quiet')}>{Icons.billing}{bill ? 'Create another bill' : 'Create bill'}</button>}
           </dd>
         </>}
       </dl>
 
-      {isMoving && <MoveForm row={row} doctors={doctors} closures={closures} isPending={save.isPending} onClose={() => setIsMoving(false)}
-        onSave={moved => void change(moved, `Appointment moved to ${fmtDay(moved.appointment_time)}, ${clock(moved.appointment_time)}`)} />}
+      {isMoving && <MoveForm row={row} doctors={doctors} closures={closures} isPending={move.isPending} onClose={() => { move.reset(); setIsMoving(false) }} onSave={to => void moveTo(to)} />}
+      {!asking && moveError && <Notice tone="alert" role="alert" className="mb-4">{moveError}</Notice>}
 
       {!desk.manages ? <p className="mt-4"><VisitStatus status={row.status} /></p> : statuses.isError ? <LoadError what="statuses" onRetry={() => void statuses.refetch()} className="mx-0 mt-4 mb-0" /> : (
         <Field label={t('settings.colStatus')} className="mt-4" hint={isFinal ? 'A finished or cancelled appointment can no longer be changed.' : undefined}>
@@ -703,7 +741,7 @@ function AppointmentDialog({ id, listed, desk, doctors, statuses, closures, onCl
 
       {asking && (
         <ConfirmDialog title={isDeleting ? t('appointments.deletePrompt') : asking === 'Cancelled' ? 'Cancel this appointment?' : `Mark as ${asking}?`}
-          action={isDeleting ? t('common.delete') : asking === 'Cancelled' ? 'Cancel appointment' : `Mark as ${asking}`} keep="Keep as it is"
+          action={isDeleting ? t('common.delete') : asking === 'Cancelled' ? 'Cancel appointment' : `Mark as ${asking}`} icon={isDeleting ? Icons.trash : asking === 'Cancelled' ? Icons.ban : undefined} keep="Keep as it is"
           isPending={save.isPending || remove.isPending} error={isDeleting ? deleteError : saveError} onConfirm={() => void confirm()} onClose={() => setAsking(null)}>
           {name}, {when}. {isDeleting ? 'It is removed for good. To keep a record, cancel it instead.' : 'This cannot be changed afterwards.'}
         </ConfirmDialog>
@@ -727,8 +765,6 @@ export default function AppointmentsPage() {
   const [pickedDoctor, setPickedDoctor] = useState<number | null>(null)
   const [booking, setBooking] = useState<{ isWalkin: boolean; date?: string; time?: string; doctorId?: number } | null>(null)
   const [openId, setOpenId] = useState<number | null>(null)
-  const [billFor, setBillFor] = useState<Appointment | null>(null)
-  const [paying, setPaying] = useState<{ bill: Invoice; name: string } | null>(null)
   const [checkInError, setCheckInError] = useState<Desk['failed']>(null)
 
   const weekDays = useMemo(() => daysFromMonday(midnight(selectedDate), 7), [selectedDate])
@@ -737,7 +773,6 @@ export default function AppointmentsPage() {
   const range = view === 'day' ? { appointment_date: selectedDate } : { start_date: days[0], end_date: days[days.length - 1] }
 
   const canBook = can(me, 'manage_appointments') && can(me, 'view_patients')
-  const seesBills = can(me, 'view_billing')
 
   const settings = useSettings()
   const closures = useClinicClosures()
@@ -745,13 +780,11 @@ export default function AppointmentsPage() {
   const types = useAppointmentTypes()
   const doctors = useDoctors()
   const appointments = useAppointments(range)
-  // Only the bill form lists all patients.
-  const patients = usePatients(undefined, { enabled: !!billFor && can(me, 'view_patients') })
-  const invoices = useInvoices(undefined, range.start_date || selectedDate, range.end_date || selectedDate, { enabled: seesBills })
+  const bills = useBillDesk({ start: range.start_date || selectedDate, end: range.end_date || selectedDate, oneDay: view === 'day' })
 
   const checkIn = useUpdateAppointmentStatus()
-  const createInvoice = useCreateInvoice()
-  const updateInvoiceStatus = useUpdateInvoiceStatus()
+  const moving = useMoveAppointment()
+  const lastMove = useRef<Id | null>(null)
 
   const slots = useMemo(() => generateTimeSlots(settings.data?.start_time, settings.data?.end_time, settings.data?.slot_duration_minutes), [settings.data])
   const minutes = parseInt(settings.data?.slot_duration_minutes ?? '', 10) || 30
@@ -768,35 +801,39 @@ export default function AppointmentsPage() {
   const rowsOn = (day: string) => byDay.get(day) ?? []
   const withDoctor = !doctorId && doctorNames.length > 1
 
+  // Without opening hours and doctors nobody knows the lines of the calendar. Drawing half of them first made it jump.
+  const isFrameless = view !== 'month' && (settings.isPending || doctors.isPending)
+  const isPending = appointments.isPending || isFrameless
+
   // ── Doing things ──
 
-  const billOf = (row: Appointment) => {
-    const bills = invoices.data?.filter(bill => bill.status?.toLowerCase() !== 'cancelled') ?? []
-    const own = bills.filter(bill => bill.appointment_id === row.id)
-    // A bill made without an appointment on the same day is taken to be for this visit.
-    const matches = own.length || view !== 'day' ? own : bills.filter(bill => bill.patient_id === row.patient_id && !bill.appointment_id)
-    return matches.find(bill => !isPaid(bill)) ?? matches[0]
-  }
   const desk: Desk = {
     now,
-    canBook,
+    canBook: canBook && !isPending,
     manages: can(me, 'manage_appointments'),
-    clinical: can(me, 'manage_clinical'),
-    bills: can(me, 'manage_billing'),
-    billsState: !seesBills ? 'hidden' : invoices.isError ? 'failed' : invoices.isPending ? 'loading' : 'ready',
-    billOf,
+    clinical: can(me, 'manage_clinical') && !atFrontDesk(me),
+    bills,
     open: id => { setCheckInError(null); setOpenId(id) },
     checkIn: row => {
       setCheckInError(null)
       checkIn.mutate({ id: row.id, status: 'Waiting' }, {
-        onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['appointment', row.id] }),
         onError: error => setCheckInError({ id: row.id, message: problem(error, 'Could not check in. Try again.') }),
       })
     },
-    isCheckingIn: checkIn.isPending,
     failed: checkInError,
-    addBill: setBillFor,
-    collect: (bill, row) => setPaying({ bill, name: patientName(row.patient) }),
+  }
+
+  /** After a drag. No question first: it can be undone, and no message goes to the patient. */
+  const move = async (row: Appointment, to: AppointmentMove, isUndo = false) => {
+    const name = patientName(row.patient, `Patient ${row.patient_id}`)
+    if (lastMove.current) toast.dismiss(lastMove.current)
+    try {
+      const moved = await moving.mutateAsync({ id: row.id, ...to })
+      const back = { ...(to.doctor_id !== undefined && { doctor_id: row.doctor_id }), ...(to.appointment_time !== undefined && { appointment_time: row.appointment_time }) }
+      lastMove.current = toast.success(<span>{name} {isUndo ? 'is back with' : 'moved to'} {doctorName(moved.doctor)}, {clock(moved.appointment_time)}. {!isUndo && <button type="button" className="link" onClick={() => void move(row, back, true)}>Undo</button>}</span>, { autoClose: 8000 })
+    } catch (error) {
+      lastMove.current = toast.error(errorText(error, `${name} was not moved.`), { autoClose: 8000 })
+    }
   }
 
   // The "New" menu and the Today page link here with ?action=book or ?action=walkin, optionally with &patient_id=.
@@ -837,7 +874,14 @@ export default function AppointmentsPage() {
   // ── What to show ──
 
   const closedToday = closureReason(closures.data, selectedDate)
-  const isPending = appointments.isPending || (view !== 'month' && settings.isPending)
+  // The week around the day is fetched quietly. Its other days, and the week view, then open at once.
+  const hasDay = view === 'day' && appointments.isSuccess
+  const weekStart = weekDays[0], weekEnd = weekDays[6]
+  useEffect(() => {
+    if (!hasDay) return
+    const week = { start_date: weekStart, end_date: weekEnd }
+    void queryClient.prefetchQuery({ queryKey: ['appointments', week], queryFn: () => getAppointments(week) })
+  }, [hasDay, weekStart, weekEnd, queryClient])
   const counted = view === 'day' ? rows : days.filter(day => view === 'week' || day.slice(0, 7) === selectedDate.slice(0, 7)).flatMap(rowsOn)
   const countAt = (stage: ReturnType<typeof stageOf>) => counted.filter(row => stageOf(row) === stage).length
   const summary = isPending || appointments.isError ? ' ' : [
@@ -855,7 +899,7 @@ export default function AppointmentsPage() {
     if (!shown.length) return [{ ...column, key: 'all', name: fmtDay(selectedDate), head: t('appointments.title'), rows }]
     return shown.map(([id, name]) => {
       const own = rows.filter(row => row.doctor_id === id)
-      return { ...column, key: String(id), doctorId: id, name, rows: own, head: <span className="block px-1.5 py-1"><span className="block truncate font-semibold">{name}</span><span className="text-mute">{own.length} booked</span></span> }
+      return { ...column, key: String(id), doctorId: id, name, rows: own, takes: doctors.data?.some(doctor => doctor.id === id && doctor.is_active !== false), head: <span className="block px-1.5 py-1"><span className="block truncate font-semibold">{name}</span><span className="text-mute">{isPending ? <span className="skeleton mt-1 h-3 w-14" /> : `${own.length} booked`}</span></span> }
     })
   }
   const dayColumns = (): Column[] => weekDays.map(day => {
@@ -866,7 +910,7 @@ export default function AppointmentsPage() {
         <button type="button" onClick={() => openDay(day)} title={closed ? `Closed: ${closed}` : undefined} aria-current={day === today ? 'date' : undefined} className="block w-full rounded-md px-1.5 py-1 text-left hover:bg-pen-tint">
           <span className={cn('block truncate font-semibold', day === today && 'text-pen')}><span className="sr-only">Open </span>{inWords(day, { weekday: 'short', day: 'numeric' })}{day === today && ', today'}</span>
           {closed && <span className="block truncate text-warn">Closed: {closed}</span>}
-          {(count > 0 || !closed) && <span className="block text-mute">{count} booked</span>}
+          {(count > 0 || !closed) && <span className="block text-mute">{isPending ? <span className="skeleton mt-1 mb-0.5 h-3 w-12" /> : `${count} booked`}</span>}
         </button>
       ),
     }
@@ -874,17 +918,18 @@ export default function AppointmentsPage() {
   const book = (date: string, time?: string, doctor?: number) => setBooking({ isWalkin: false, date, time, doctorId: doctor })
 
   const calendar = () => {
-    if (view === 'month') return <MonthGrid days={monthDays} selected={selectedDate} today={today} rowsOn={rowsOn} closures={closures.data} onPick={openDay} />
-    if (view === 'week') return (
+    const frame = <div className="h-[max(380px,calc(100dvh-280px))] overflow-hidden border-t border-line"><Loading shape="table" rows={9} label={t('appointments.loadingSchedule')} /></div>
+    if (view === 'month') return <MonthGrid isLoading={isPending} days={monthDays} selected={selectedDate} today={today} rowsOn={rowsOn} closures={closures.data} onPick={openDay} />
+    if (view === 'week') return isFrameless ? frame : (
       <>
-        <TimeGrid key={weekDays[0]} week label={heading} columns={dayColumns()} slots={slots} minutes={minutes} withDoctor={withDoctor} desk={desk} onBook={book} />
+        <TimeGrid key={weekDays[0]} week isLoading={isPending} label={heading} columns={dayColumns()} slots={slots} minutes={minutes} withDoctor={withDoctor} desk={desk} onBook={book} />
         <div className="border-t border-line md:hidden">
           {weekDays.map(day => {
             const closed = closureReason(closures.data, day)
             return (
               <section key={day}>
                 <h3 className="flex flex-wrap gap-x-3 bg-well px-4 py-2.5"><button type="button" onClick={() => openDay(day)} className="link">{fmtDay(day)}{day === today && ', today'}</button>{closed && <span className="font-normal text-warn">Closed: {closed}</span>}</h3>
-                {rowsOn(day).length ? <DayList rows={rowsOn(day)} desk={desk} isToday={day === today} withDoctor={withDoctor} /> : <p className="px-4 py-3 text-mute">No appointments</p>}
+                {isPending ? <Loading rows={1} /> : rowsOn(day).length ? <DayList rows={rowsOn(day)} desk={desk} isToday={day === today} withDoctor={withDoctor} /> : <p className="px-4 py-3 text-mute">No appointments</p>}
               </section>
             )
           })}
@@ -907,10 +952,10 @@ export default function AppointmentsPage() {
             )
           })}
         </div>
-        {!slots.length && !rows.length ? <Empty title="No appointments on this day" className="border-t border-line" /> : <>
-          <TimeGrid key={`${selectedDate}-${doctorId}`} label={heading} columns={doctorColumns()} slots={slots} minutes={minutes} desk={desk} onBook={book} />
+        {isFrameless ? frame : !slots.length && !rows.length && !isPending ? <Empty title="No appointments on this day" className="border-t border-line" /> : <>
+          <TimeGrid key={`${selectedDate}-${doctorId}`} isLoading={isPending} label={heading} columns={doctorColumns()} slots={slots} minutes={minutes} desk={desk} onBook={book} onMove={desk.manages && !isPending ? move : undefined} />
           <div className="border-t border-line md:hidden">
-            {rows.length ? <DayList rows={rows} desk={desk} isToday={selectedDate === today} withDoctor={withDoctor} /> : <Empty title="No appointments on this day" />}
+            {isPending ? <Loading shape="list" rows={6} /> : rows.length ? <DayList rows={rows} desk={desk} isToday={selectedDate === today} withDoctor={withDoctor} /> : <Empty title="No appointments on this day" />}
           </div>
         </>}
       </>
@@ -920,22 +965,23 @@ export default function AppointmentsPage() {
   return (
     <div className="page">
       <PageHead title={t('appointments.title')} sub={summary}>
-        {can(me, 'view_appointments') && <Link to="/admin-appointments" className="btn btn-quiet">Next 3 months</Link>}
-        {canBook && <button type="button" onClick={() => setBooking({ isWalkin: true })} className="btn">Add walk-in</button>}
-        {canBook && <button type="button" onClick={() => book(selectedDate)} className="btn btn-primary">{t('appointments.scheduleAppointment')}</button>}
+        {can(me, 'view_appointments') && <Link to="/admin-appointments" className="btn btn-quiet">{Icons.calendar}Next 3 months</Link>}
+        {canBook && <button type="button" onClick={() => setBooking({ isWalkin: true })} className="btn">{Icons.walkIn}Add walk-in</button>}
+        {canBook && <button type="button" onClick={() => book(selectedDate)} className="btn btn-primary">{Icons.calendarPlus}{t('appointments.scheduleAppointment')}</button>}
       </PageHead>
 
       <section className="sheet" aria-label="Calendar">
         <header className="sheet-head">
           <div className="flex min-w-0 items-center gap-1 max-md:w-full">
-            <button type="button" onClick={() => step(-1)} className="btn btn-quiet btn-icon -ml-2" aria-label={`Previous ${view}`} title={`Previous ${view}`}>{Icons.chevronLeft}</button>
-            <button type="button" onClick={() => step(1)} className="btn btn-quiet btn-icon" aria-label={`Next ${view}`} title={`Next ${view}`}>{Icons.chevronRight}</button>
+            <button type="button" onClick={() => step(-1)} className="btn btn-quiet btn-icon -ml-2" aria-label={`Previous ${view}`} data-tip={`Previous ${view}`}>{Icons.chevronLeft}</button>
+            <button type="button" onClick={() => step(1)} className="btn btn-quiet btn-icon" aria-label={`Next ${view}`} data-tip={`Next ${view}`}>{Icons.chevronRight}</button>
             <h2 aria-live="polite" className="ml-1 min-w-0">{heading}</h2>
-            {!showsToday && <button type="button" onClick={() => setSelectedDate(today)} className="btn btn-sm ml-2 max-md:ml-auto">{t('appointments.today')}</button>}
+            {!showsToday && <button type="button" onClick={() => setSelectedDate(today)} className="btn btn-sm ml-2 max-md:ml-auto">{Icons.today}{t('appointments.today')}</button>}
           </div>
           <div className="sheet-actions max-md:flex-wrap">
             <input type="date" aria-label="Go to a date" value={selectedDate} onChange={event => setSelectedDate(event.target.value || today)} className="input !w-auto max-md:flex-1" />
-            {doctorNames.length > 1 && (
+            {doctors.isPending && <span aria-hidden="true" className="skeleton h-[38px] w-[132px] max-md:hidden" />}
+            {doctorNames.length > 1 && !doctors.isPending && (
               <select aria-label={t('appointments.doctor')} value={doctorId ?? ''} onChange={event => setPickedDoctor(Number(event.target.value) || null)} className="input !w-auto max-md:flex-1">
                 <option value="">All doctors</option>
                 {doctorNames.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -950,47 +996,22 @@ export default function AppointmentsPage() {
         {view === 'day' && closedToday && <Notice tone="warn" role="status" className="mx-5 mb-3">Clinic closed: {closedToday}. Existing appointments remain visible for rescheduling.</Notice>}
         {closures.isError && <LoadError what="clinic holidays" onRetry={() => void closures.refetch()} className="mb-3" />}
         {doctors.isError && <LoadError what="the list of doctors" onRetry={() => void doctors.refetch()} className="mb-3" />}
-        {seesBills && invoices.isError && <LoadError what="bills" onRetry={() => void invoices.refetch()} className="mb-3" />}
+        {bills.state === 'failed' && <LoadError what="bills" onRetry={bills.retry} className="mb-3" />}
+        {appointments.isError && appointments.data && <LoadError what="the latest changes. This calendar may be out of date" onRetry={() => void appointments.refetch()} className="mb-3" />}
         {settings.isError && <LoadError what="opening hours, so free times are missing" onRetry={() => void settings.refetch()} className="mb-3" />}
         {settings.isSuccess && !slots.length && view !== 'month' && <Notice className="mx-5 mb-3">Opening hours are not set, so free times are not shown.</Notice>}
         {all.length >= API_LIMIT && <Notice tone="warn" role="status" className="mx-5 mb-3">Only the first {API_LIMIT} appointments of this {view} could be loaded. Open a single day to see all of them.</Notice>}
 
-        {isPending ? <Loading rows={8} label={t('appointments.loadingSchedule')} />
-          : appointments.isError ? <LoadError what="appointments" onRetry={() => void appointments.refetch()} />
+        {appointments.isError && !appointments.data ? <LoadError what="appointments" onRetry={() => void appointments.refetch()} />
           : calendar()}
       </section>
 
-      {openId && !billFor && !paying && <AppointmentDialog key={openId} id={openId} listed={all.find(row => row.id === openId)} desk={desk} doctors={doctorNames} statuses={statuses} closures={closures.data} onClose={() => setOpenId(null)} />}
+      {openId && !bills.isOpen && <AppointmentDialog key={openId} id={openId} listed={all.find(row => row.id === openId)} desk={desk} doctors={doctorNames} statuses={statuses} closures={closures.data} onClose={() => setOpenId(null)} />}
       {opened && canBook && (
         <BookingDialog key={opened.isWalkin ? 'walkin' : 'book'} isWalkin={opened.isWalkin} suggested={suggestBooking(opened)} presetPatientId={(!booking && Number(searchParams.get('patient_id'))) || undefined}
           doctors={doctors} types={types} statuses={statuses} closures={closures.data} onClose={closeBooking} />
       )}
-      {billFor && (
-        <InvoiceModal
-          patients={[...(billFor.patient ? [billFor.patient] : []), ...(patients.data ?? []).filter(patient => patient.id !== billFor.patient?.id)]}
-          defaultAppointmentId={billFor.id}
-          defaultPatientId={billFor.patient_id}
-          onRetryPatients={patients.isError ? () => void patients.refetch() : undefined}
-          onClose={() => setBillFor(null)}
-          onSave={async data => {
-            await createInvoice.mutateAsync(data)
-            toast.success('Invoice created')
-            setBillFor(null)
-          }}
-        />
-      )}
-      {paying && (
-        <PaymentModal
-          invoiceId={paying.bill.id}
-          amount={paying.bill.amount}
-          patientName={paying.name}
-          onClose={() => setPaying(null)}
-          onSave={data => {
-            if (updateInvoiceStatus.isPending) return
-            updateInvoiceStatus.mutate({ id: paying.bill.id, data }, { onSuccess: () => { toast.success('Payment saved'); setPaying(null) } })
-          }}
-        />
-      )}
+      {bills.dialogs}
     </div>
   )
 }

@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { toast } from 'react-toastify'
 import api from '../api/axios'
 import { useMe } from '../hooks/useUsers'
@@ -36,6 +38,9 @@ interface PharmacyOrder {
 
 type Stage = 'waiting' | 'processing' | 'fulfilled' | 'picked up' | 'cancelled'
 
+/** The list, and the changes to it that are on their way. */
+const LIST = ['pharmacy', 'orders'], CHANGE = ['pharmacy', 'status']
+
 /** Older prescriptions drawn at a time. */
 const PAGE = 50
 
@@ -43,10 +48,10 @@ const stages: Stage[] = ['waiting', 'processing', 'fulfilled', 'picked up', 'can
 const stageName: Record<Stage, string> = { waiting: 'Waiting', processing: 'Being prepared', fulfilled: 'Ready to collect', 'picked up': 'Collected', cancelled: 'Cancelled' }
 
 /** The one thing to do next, the status the API knows it by, and the words afterwards. */
-const nextStep: Partial<Record<Stage, { status: string; label: string; done: string }>> = {
-  waiting: { status: 'Processing', label: 'Start preparing', done: 'Started preparing' },
-  processing: { status: 'Fulfilled', label: 'Mark as ready', done: 'Marked as ready' },
-  fulfilled: { status: 'Picked Up', label: 'Mark as collected', done: 'Marked as collected' },
+const nextStep: Partial<Record<Stage, { status: string; label: string; icon: ReactNode; done: string }>> = {
+  waiting: { status: 'Processing', label: 'Start preparing', icon: Icons.pill, done: 'being prepared' },
+  processing: { status: 'Fulfilled', label: 'Mark as ready', icon: Icons.check, done: 'ready to collect' },
+  fulfilled: { status: 'Picked Up', label: 'Mark as collected', icon: Icons.bag, done: 'collected' },
 }
 
 /** New prescriptions arrive as "Pending", which is the same thing as waiting. */
@@ -106,11 +111,12 @@ export default function PharmacyPage() {
   const [openId, setOpenId] = useState<number | null>(null)
   const [shown, setShown] = useState(PAGE)
   // On a phone the queue and the prescription take turns.
-  const [isReading, setIsReading] = useState(false)
+  const [readingId, setReadingId] = useState<number | null>(null)
+  const isReading = readingId !== null
   const [cancelling, setCancelling] = useState<PharmacyOrder | null>(null)
 
   const queue = useQuery<PharmacyOrder[]>({
-    queryKey: ['pharmacy', 'orders'],
+    queryKey: LIST,
     queryFn: async () => {
       const res = await api.get('/pharmacy/orders')
       return res.data
@@ -119,26 +125,45 @@ export default function PharmacyPage() {
     staleTime: 15_000,
   })
 
+  // A step shows at once, on top of the list. Each prescription has its own, so one that is refused takes no other back.
+  const [steps, setSteps] = useState<Record<number, string>>({})
+  // The server leaves out what was written before today as soon as it is ready. What is made ready here stays until it is collected.
+  const [ready, setReady] = useState<PharmacyOrder[]>([])
+  const listedByServer = queue.data ?? []
+  const orders = [...listedByServer, ...ready.filter(order => !listedByServer.some(row => row.id === order.id))].map(order => steps[order.id] ? { ...order, status: steps[order.id] } : order)
   const updateStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: number; status: string; done: string }) => {
-      await api.put(`/pharmacy/orders/${id}/status`, { status })
+    mutationKey: CHANGE,
+    mutationFn: async ({ order, status }: { order: PharmacyOrder; status: string; done: string }) => {
+      await api.put(`/pharmacy/orders/${order.id}/status`, { status }, { quiet: true })
     },
-    onSuccess: async (_, { id, status, done }) => {
-      toast.success(done)
-      setCancelling(null)
-      await queryClient.invalidateQueries({ queryKey: ['pharmacy', 'orders'] })
-      // Nothing left to do on this one: go on with the queue.
+    // Cancelling cannot be taken back, so that dialog waits for the server.
+    onMutate: ({ order, status }) => { if (status !== 'Cancelled') setSteps(current => ({ ...current, [order.id]: status })) },
+    onSuccess: async (_, { order, status, done }) => {
+      const { id } = order
+      toast.success(`${patientName(order.patient)}: ${done}`)
+      setReady(current => [...current.filter(row => row.id !== id), ...(status === 'Fulfilled' ? [{ ...order, status }] : [])])
+      // A list that was asked for before this change still has the old step in it.
+      await queryClient.cancelQueries({ queryKey: LIST })
+      queryClient.setQueryData<PharmacyOrder[]>(LIST, rows => status === 'Cancelled' ? rows?.filter(row => row.id !== id) : rows?.map(row => row.id === id ? { ...row, status } : row))
+      // Nothing left to do on this one: go on with the queue, unless another one was opened meanwhile.
       if (status === 'Picked Up' || status === 'Cancelled') {
-        setOpenId(listed.find(order => order.id !== id)?.id ?? null)
-        setIsReading(false)
+        setCancelling(current => current?.id === id ? null : current)
+        setOpenId(current => current === id ? null : current)
+        setReadingId(current => current === id ? null : current)
       }
     },
-    onError: () => {
-      toast.error('Could not update the prescription. Try again.')
+    onError: (error, { order }) => {
+      const detail: unknown = isAxiosError(error) ? error.response?.data?.detail : undefined
+      const stage = stageName[stageOf(order)] ?? order.status
+      toast.error(`${patientName(order.patient)}: not saved, still “${stage}”. ${typeof detail === 'string' ? detail : 'Check the connection and try again.'}`)
+    },
+    onSettled: (_data, _error, { order }) => {
+      setSteps(current => { const next = { ...current }; delete next[order.id]; return next })
+      if (queryClient.isMutating({ mutationKey: CHANGE }) === 1) void queryClient.invalidateQueries({ queryKey: LIST })
     },
   })
+  const isCancelling = updateStatus.isPending && updateStatus.variables.status === 'Cancelled'
 
-  const orders = queue.data ?? []
   const count = (stage: Stage) => orders.filter(order => stageOf(order) === stage).length
   const wanted = search.trim().toLowerCase()
   const visible = orders.filter(order => (filter === 'all' || stageOf(order) === filter)
@@ -152,9 +177,9 @@ export default function PharmacyPage() {
 
   // Once one is open it stays open while the list refreshes, so nobody acts on another patient's by mistake.
   const open = orders.find(order => order.id === openId)
-  if (openId === null && listed.length) setOpenId(listed[0].id)
+  if (openId === null && listed.length) setOpenId((listed.find(order => nextStep[stageOf(order)]) ?? listed[0]).id)
 
-  const showFirstOf = (next: 'all' | Stage) => { setFilter(next); setShown(PAGE); setOpenId(null); setIsReading(false) }
+  const showFirstOf = (next: 'all' | Stage) => { setFilter(next); setShown(PAGE); setOpenId(null); setReadingId(null) }
   const step = open && nextStep[stageOf(open)]
   const canCancel = !!open && ['waiting', 'processing'].includes(stageOf(open))
 
@@ -164,7 +189,7 @@ export default function PharmacyPage() {
       <ul className="divide-y divide-line">
         {list.map(order => (
           <li key={order.id}>
-            <button type="button" aria-current={order.id === open?.id ? 'true' : undefined} onClick={() => { setOpenId(order.id); setIsReading(true) }}
+            <button type="button" aria-current={order.id === open?.id ? 'true' : undefined} onClick={() => { setOpenId(order.id); setReadingId(order.id) }}
               className={cn('grid w-full gap-0.5 px-5 py-3 text-left focus-visible:-outline-offset-2', order.id === open?.id ? 'md:bg-pen-tint' : 'hover:bg-well')}>
               <span className="font-semibold">{patientName(order.patient)}</span>
               <span className="flex flex-wrap items-center justify-between gap-x-3 text-sm text-mute">
@@ -189,7 +214,7 @@ export default function PharmacyPage() {
           ...stages.filter(stage => stage !== 'cancelled' || filter === stage || count(stage) > 0).map(stage => ({ key: stage, label: stageName[stage], count: queue.data ? count(stage) : null })),
         ]} />
 
-        {queue.isPending ? <Loading rows={6} label="Loading prescriptions…" />
+        {queue.isPending ? <Loading shape="split" rows={6} label="Loading prescriptions…" />
           : !queue.data ? <LoadError what="the prescriptions" onRetry={() => void queue.refetch()} className="mt-5" />
           : <>
             {queue.isError && <LoadError what="the latest prescriptions, so this list may be out of date" onRetry={() => void queue.refetch()} className="mt-3 mb-3 flex-none" />}
@@ -205,7 +230,7 @@ export default function PharmacyPage() {
 
                 {open ? (
                   <article aria-label={`Prescription for ${patientName(open.patient)}`} className={cn('min-w-0 md:overflow-y-auto', !isReading && 'max-md:hidden')}>
-                    <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setIsReading(false)}>{Icons.chevronLeft}All prescriptions</button>
+                    <button type="button" className="btn btn-quiet m-2 md:hidden" onClick={() => setReadingId(null)}>{Icons.chevronLeft}All prescriptions</button>
                     <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 pt-5 pb-4 max-md:px-4 max-md:pt-1">
                       <div className="min-w-0">
                         <h2 className="text-2xl">{patientName(open.patient)}</h2>
@@ -218,15 +243,17 @@ export default function PharmacyPage() {
                     {open.notes && <div className="border-t border-line px-5 py-4 max-md:px-4"><h3 className="text-mute">Note from the doctor</h3><p className="text-lg whitespace-pre-line">{open.notes}</p></div>}
                     {canManage && (step || canCancel) && (
                       <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-b-[10px] border-t border-line bg-sheet px-5 py-3.5 max-md:px-4">
-                        {canCancel && <button type="button" className="btn btn-danger" disabled={updateStatus.isPending} onClick={() => setCancelling(open)}>Cancel prescription</button>}
-                        {step && <button type="button" className="btn btn-primary ml-auto max-md:flex-1" disabled={updateStatus.isPending} onClick={() => updateStatus.mutate({ id: open.id, status: step.status, done: step.done })}>{step.label}</button>}
+                        {canCancel && <button type="button" className="btn btn-danger" disabled={open.id in steps} onClick={() => setCancelling(open)}>{Icons.ban}Cancel prescription</button>}
+                        {step && <button type="button" className="btn btn-primary ml-auto max-md:flex-1" disabled={open.id in steps}
+                          // The next step takes the place of this button. The second press of a double click must not take that one too.
+                          onClick={event => { if (event.detail < 2) updateStatus.mutate({ order: open, status: step.status, done: step.done }) }}>{step.icon}{step.label}</button>}
                       </footer>
                     )}
                   </article>
                 ) : (
                   <div className={cn('p-5', !isReading && 'max-md:hidden')}>
                     <p className="text-mute">{openId === null ? 'Choose a prescription to read it.' : 'This prescription is no longer in the list. Choose another one.'}</p>
-                    <button type="button" className="btn mt-3 md:hidden" onClick={() => setIsReading(false)}>All prescriptions</button>
+                    <button type="button" className="btn mt-3 md:hidden" onClick={() => setReadingId(null)}>{Icons.chevronLeft}All prescriptions</button>
                   </div>
                 )}
               </div>
@@ -236,7 +263,7 @@ export default function PharmacyPage() {
 
       <Modal open={!!cancelling} onClose={() => setCancelling(null)} size="sm" title="Cancel this prescription?" footer={<>
         <button type="button" className="btn" onClick={() => setCancelling(null)}>Keep it</button>
-        <button type="button" className="btn btn-danger" disabled={updateStatus.isPending} onClick={() => cancelling && updateStatus.mutate({ id: cancelling.id, status: 'Cancelled', done: 'Prescription cancelled' })}>Cancel prescription</button>
+        <button type="button" className="btn btn-danger" disabled={isCancelling} onClick={() => cancelling && updateStatus.mutate({ order: cancelling, status: 'Cancelled', done: 'prescription cancelled' })}>{Icons.ban}{isCancelling ? 'Cancelling…' : 'Cancel prescription'}</button>
       </>}>
         <p>{plural(cancelling?.items.length ?? 0, 'medicine')} for {patientName(cancelling?.patient)}. It leaves this list and cannot be brought back from here.</p>
       </Modal>

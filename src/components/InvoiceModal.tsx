@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAppointments } from '../hooks/useAppointments'
 import { suggestBill } from '../api/billing'
+import { errorText } from '../utils/errors'
 import { ageSex, fmtDateTime, fmtMoney, patientName } from '../utils/format'
 import { localDate } from '../utils/workflow'
 import { Combo } from './Combo'
@@ -25,6 +26,8 @@ interface InvoiceFormState {
   items: ItemRow[]
 }
 
+/** Not an error: many visits have no price set. */
+const NO_CHARGES = 'No charges are set for this visit. Type the service and its price below.'
 const emptyItem = (): ItemRow => ({ service_name: '', quantity: 1, unit_price: '' })
 const lineTotal = (item: ItemRow) => Number(item.quantity) * Number(item.unit_price) || 0
 
@@ -34,11 +37,13 @@ const latestVisit = (appointments: Appointment[] = []) => {
   return newestFirst.find(appointment => appointment.appointment_time.slice(0, 10) <= localDate()) ?? newestFirst[0]
 }
 
-export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppointmentId, onRetryPatients, onClose, onSave }: {
+export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppointmentId, suggestCharges, onRetryPatients, onClose, onSave }: {
   patients?: Patient[]
   invoice?: Invoice
   defaultPatientId?: number
   defaultAppointmentId?: number
+  /** Fill in the charges of the visit by itself, as long as nothing has been typed. */
+  suggestCharges?: boolean
   /** Pass this only when the patient list failed to load. */
   onRetryPatients?: () => void
   onClose: () => void
@@ -66,7 +71,8 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
   const [suggesting, setSuggesting] = useState(false)
   const [suggestNote, setSuggestNote] = useState('')
   const [saving, setSaving] = useState(false)
-  const [problem, setProblem] = useState<'patient' | 'items' | 'unnamed' | 'save' | null>(null)
+  const [problem, setProblem] = useState<'patient' | 'items' | 'unnamed' | null>(null)
+  const [saveError, setSaveError] = useState('')
 
   const validItems = form.items.filter(item => String(item.service_name).trim() !== '')
   const totalAmount = validItems.reduce((sum, item) => sum + lineTotal(item), 0)
@@ -90,9 +96,11 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
   const choosePatient = (id: string) => { setForm(f => ({ ...f, patient_id: id, appointment_id: null })); setPatientSearch(''); setSuggestNote(''); setProblem(null) }
 
   // Start at the patient, and stay there when one is picked or changed.
-  useEffect(() => { patientBox.current?.querySelector<HTMLElement>('input, button')?.focus() }, [form.patient_id])
+  // Not when the bill belongs to an appointment: Enter would then press "Change" and lose the patient.
+  const isGiven = !!suggestCharges && form.patient_id === String(defaultPatientId)
+  useEffect(() => { if (!isGiven) patientBox.current?.querySelector<HTMLElement>('input, button')?.focus() }, [form.patient_id, isGiven])
 
-  const loadSuggestion = async () => {
+  const loadSuggestion = async (onlyIfUntouched = false) => {
     const id = Number(appointmentId)
     if (!id) { setSuggestNote(t('billing.suggestErrorNoId')); return }
     setSuggesting(true)
@@ -100,12 +108,13 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
     try {
       const suggestion = await suggestBill(id)
       setJustAdded(false)
-      setForm(f => ({
+      // Someone may have chosen another patient or visit in the meantime.
+      setForm(f => f.patient_id !== form.patient_id || f.appointment_id !== form.appointment_id ? f : ({
         patient_id: String(suggestion.patient_id),
         appointment_id: String(id),
-        items: suggestion.items.length ? suggestion.items : f.items,
+        items: suggestion.items.length && !(onlyIfUntouched && f.items.some(item => item.service_name || item.unit_price)) ? suggestion.items : f.items,
       }))
-      if (!suggestion.items.length) setSuggestNote('This appointment has no charges to add.')
+      if (!suggestion.items.length) setSuggestNote(NO_CHARGES)
     } catch {
       setSuggestNote(t('billing.suggestErrorFail'))
     } finally {
@@ -114,10 +123,13 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
   }
 
   // /billing?new=true&appointment_id=12&auto_suggest=true fills the lines once.
-  const wantsSuggestion = searchParams.get('auto_suggest') === 'true' && !!appointmentId && !invoice
+  const wantsSuggestion = (suggestCharges || searchParams.get('auto_suggest') === 'true') && !!appointmentId && !invoice
+  const hasSuggested = useRef(false)
   const suggestOnce = useEffectEvent(() => {
-    if (suggesting || form.items.length !== 1 || form.items[0].service_name !== '') return
-    void loadSuggestion()
+    if (hasSuggested.current || form.items.length !== 1 || form.items[0].service_name !== '') return
+    hasSuggested.current = true
+    void loadSuggestion(true)
+    if (!searchParams.has('auto_suggest')) return
     const nextParams = new URLSearchParams(searchParams)
     nextParams.delete('auto_suggest')
     setSearchParams(nextParams, { replace: true })
@@ -130,6 +142,7 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
     if (form.items.some(item => !String(item.service_name).trim() && Number(item.unit_price))) { setProblem('unnamed'); return }
     if (!validItems.length) { setProblem('items'); return }
     setProblem(null)
+    setSaveError('')
     setSaving(true)
     try {
       await onSave({
@@ -139,8 +152,8 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
         status: invoice ? invoice.status : 'Pending',
         items: validItems.map(item => ({ service_name: item.service_name, quantity: Number(item.quantity), unit_price: Number(item.unit_price) })),
       })
-    } catch {
-      setProblem('save')
+    } catch (error) {
+      setSaveError(errorText(error, 'The bill was not saved.'))
     } finally {
       setSaving(false)
     }
@@ -155,7 +168,7 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
           <span className="text-xl font-semibold tabular-nums">{fmtMoney(totalAmount)}</span>
         </p>
         <button type="button" onClick={onClose} className="btn">{t('common.cancel')}</button>
-        <button type="submit" form={formId} disabled={saving} className="btn btn-primary">{saving ? t('common.saving') : invoice ? 'Save invoice' : t('billing.createInvoice')}</button>
+        <button type="submit" form={formId} disabled={saving} className="btn btn-primary">{invoice ? Icons.check : Icons.billing}{saving ? t('common.saving') : invoice ? 'Save invoice' : t('billing.createInvoice')}</button>
       </>}>
       <form id={formId} onSubmit={handleSubmit} className="min-h-[27rem] space-y-5">
         <div className="grid gap-x-5 gap-y-4 md:grid-cols-2">
@@ -176,7 +189,7 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
                 onEnter={() => { if (wanted && matches.length === 1) choosePatient(String(matches[0].id)) }}
                 message={!patients ? (onRetryPatients ? undefined : 'Loading patients…') : matches.length ? undefined : 'No patient matches.'} />
             )}
-            {problem === 'patient' && <p role="alert" className="field-error">Choose the patient this invoice is for.</p>}
+            {problem === 'patient' && <p role="alert" className="field-error">Choose the patient this bill is for.</p>}
             {onRetryPatients && <LoadError what="the patient list" onRetry={onRetryPatients} className="mx-0 mt-2 mb-0" />}
           </div>
 
@@ -189,17 +202,17 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
                 {appointmentId && !visits?.some(visit => String(visit.id) === appointmentId) && <option value={appointmentId}>Appointment {appointmentId}</option>}
                 {visits?.map(visit => <option key={visit.id} value={visit.id}>{[fmtDateTime(visit.appointment_time), visit.appointment_type?.name, visit.status].filter(Boolean).join(', ')}</option>)}
               </select>
-              <button type="button" onClick={() => void loadSuggestion()} disabled={suggesting || !appointmentId} title={t('billing.suggestTitle')} className="btn">
-                {suggesting ? t('common.loading') : t('billing.suggestItems')}
+              <button type="button" onClick={() => void loadSuggestion()} disabled={suggesting || !appointmentId} data-tip={t('billing.suggestTitle')} className="btn">
+                {t('billing.suggestItems')}
               </button>
             </div>
-            {suggestNote && <p role="alert" className="field-error">{suggestNote}</p>}
+            {suggestNote && (suggestNote === NO_CHARGES ? <p role="status" className="field-hint">{suggestNote}</p> : <p role="alert" className="field-error">{suggestNote}</p>)}
             {!!patientIdNum && appointments.isError && <LoadError what="this patient's appointments" onRetry={() => void appointments.refetch()} className="mx-0 mt-2 mb-0" />}
           </div>
         </div>
 
         <div>
-          <h3 className="mb-2">{t('billing.lineItems')}</h3>
+          <div className="mb-2 flex items-baseline gap-3"><h3>{t('billing.lineItems')}</h3><span role="status" className="text-sm text-mute">{suggesting && 'Looking up the charges…'}</span></div>
           <table className="w-full border-collapse max-md:block">
             <thead className="max-md:sr-only">
               <tr className="text-left text-sm text-mute [&>th]:pb-1.5 [&>th]:font-medium">
@@ -245,7 +258,7 @@ export function InvoiceModal({ patients, invoice, defaultPatientId, defaultAppoi
 
         {problem === 'items' && <Notice tone="alert" role="alert">Add at least one service before saving.</Notice>}
         {problem === 'unnamed' && <Notice tone="alert" role="alert">A line has a price but no service. Name the service or remove the line.</Notice>}
-        {problem === 'save' && <Notice tone="alert" role="alert">The invoice was not saved. Check the details and try again.</Notice>}
+        {saveError && <Notice tone="alert" role="alert">{saveError}</Notice>}
       </form>
     </Modal>
   )

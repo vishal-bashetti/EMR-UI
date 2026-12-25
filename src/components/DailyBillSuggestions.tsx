@@ -36,15 +36,15 @@ export default function DailyBillSuggestions({ onViewInvoice, onCreated }: { onV
     queryFn: () => api.get<Suggestion[]>('/billing/suggestions/daily', { params: { service_date: date } }).then(r => r.data),
   })
   const create = useMutation({
-    mutationFn: (s: Suggestion) => api.post<Invoice>('/billing/suggestions/daily', null, { params: { patient_id: s.patient_id, service_date: s.service_date } }),
+    mutationFn: (s: Suggestion) => api.post<Invoice>('/billing/suggestions/daily', null, { params: { patient_id: s.patient_id, service_date: s.service_date }, quiet: true }),
     onSuccess: async response => {
       setReview(null)
-      toast.success('Invoice created')
+      toast.success('Bill created')
       onCreated?.(response.data)
       await Promise.all([qc.invalidateQueries({ queryKey: ['invoices'] }), qc.invalidateQueries({ queryKey: ['dailyBillSuggestions'] })])
     },
     onError: e => {
-      setError(isAxiosError(e) ? e.response?.data?.detail || 'Could not create the invoice. Try again.' : 'Could not create the invoice. Try again.')
+      setError(isAxiosError(e) ? e.response?.data?.detail || 'Could not create the bill. Try again.' : 'Could not create the bill. Try again.')
       qc.invalidateQueries({ queryKey: ['dailyBillSuggestions'] })
     },
   })
@@ -58,7 +58,7 @@ export default function DailyBillSuggestions({ onViewInvoice, onCreated }: { onV
     <Sheet title="Bills to make" actions={
       <input type="date" aria-label="Day of the services" value={date} onChange={event => { if (event.target.value) { setDate(event.target.value); setVisibleCount(PAGE) } }} className="input !w-auto" />
     }>
-      {query.isLoading ? <Loading rows={3} label="Loading bills to make…" className="pt-0" />
+      {query.isLoading ? <Loading rows={3} label="Loading bills to make…" className="pt-1 pb-5" />
         : query.isError ? <LoadError what="the services of this day" onRetry={() => void query.refetch()} />
         : all.length === 0 ? <p className="sheet-pad text-mute">No consultation or lab test is recorded for this day.</p>
         : <>
@@ -88,7 +88,7 @@ export default function DailyBillSuggestions({ onViewInvoice, onCreated }: { onV
                       ))}
                       {s.needs_review && <span className="flag"><span className="[&>svg]:size-3.5">{Icons.alert}</span>Check the charges</span>}
                     </div>
-                    {s.unbilled_items.length > 0 && <button type="button" onClick={() => { setReview(s); setError('') }} className="btn btn-sm" aria-label={`${canBill ? 'Make the bill' : 'See the charges'} for ${s.patient_name}`}>{canBill ? 'Make bill' : 'See charges'}</button>}
+                    {s.unbilled_items.length > 0 && <button type="button" onClick={() => { setReview(s); setError('') }} className="btn btn-sm" aria-label={`${canBill ? 'Create the bill' : 'See the charges'} for ${s.patient_name}`}>{canBill ? <>{Icons.billing}Create bill</> : 'See charges'}</button>}
                   </div>
                 </li>
               ))}
@@ -100,7 +100,7 @@ export default function DailyBillSuggestions({ onViewInvoice, onCreated }: { onV
       {review && (
         <Modal size="sm" title={`Bill for ${review.patient_name}`} sub={`Services on ${fmtDate(review.service_date)} that are not billed yet`} onClose={() => { if (!create.isPending) setReview(null) }} footer={<>
           <button type="button" disabled={create.isPending} onClick={() => setReview(null)} className="btn">Close</button>
-          {canBill && <button type="button" disabled={create.isPending || review.needs_review} onClick={() => create.mutate(review)} className="btn btn-primary">{create.isPending ? 'Creating…' : 'Create invoice'}</button>}
+          {canBill && <button type="button" disabled={create.isPending || review.needs_review} onClick={() => create.mutate(review)} className="btn btn-primary">{Icons.billing}{create.isPending ? 'Creating…' : 'Create bill'}</button>}
         </>}>
           <table className="w-full border-collapse">
             <thead className="sr-only"><tr><th>Service</th><th>Amount</th></tr></thead>
@@ -116,7 +116,7 @@ export default function DailyBillSuggestions({ onViewInvoice, onCreated }: { onV
               <tr className="font-semibold"><th scope="row" className="py-2.5 text-left font-semibold">Total</th><td className="text-right text-lg tabular-nums">{fmtMoney(review.total_amount)}</td></tr>
             </tfoot>
           </table>
-          {review.needs_review && <Notice tone="warn" className="mt-3">This bill cannot be made here. Check for missing prices, invoices without line items, or tests of a package that were billed one by one. Then make the invoice by hand.</Notice>}
+          {review.needs_review && <Notice tone="warn" className="mt-3">This bill cannot be made here. Check for missing prices, invoices without line items, or tests of a package that were billed one by one. Then create the bill by hand.</Notice>}
           {error && <Notice tone="alert" role="alert" className="mt-3">{error}</Notice>}
         </Modal>
       )}

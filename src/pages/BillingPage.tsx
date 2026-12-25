@@ -10,6 +10,7 @@ import { useMe } from '../hooks/useUsers'
 import { ageSex, fmtDate, fmtDateTime, fmtMoney, patientName } from '../utils/format'
 import { cn } from '../utils/cn'
 import { can } from '../utils/workflow'
+import { keepPreviousData } from '@tanstack/react-query'
 import { Icons } from '../components/Icons'
 import { InvoiceModal } from '../components/InvoiceModal'
 import { PaymentModal } from '../components/PaymentModal'
@@ -133,8 +134,11 @@ export default function BillingPage() {
 
   const formattedStart = startDate ? `${startDate}T00:00:00` : undefined
   const formattedEnd = endDate ? `${endDate}T23:59:59` : undefined
-  const { data: invoices, isLoading, isError, refetch } = useInvoices(undefined, formattedStart, formattedEnd)
-  const { data: patients, isError: patientsFailed, refetch: refetchPatients } = usePatients()
+  // Other dates: the invoices on the screen stay, faded, until the new ones are there.
+  const { data: invoices, isLoading: invoicesLoading, isPlaceholderData: isUpdating, isError, refetch } = useInvoices(undefined, formattedStart, formattedEnd, { placeholderData: keepPreviousData })
+  const { data: patients, isPending: namesLoading, isError: patientsFailed, refetch: refetchPatients } = usePatients()
+  // An invoice only has the patient's number. Wait for the names instead of showing "Patient 34" first.
+  const isLoading = invoicesLoading || (namesLoading && !patientsFailed)
   const clinic = useClinic()
   const updateStatus = useUpdateInvoiceStatus()
   const remove = useDeleteInvoice()
@@ -195,18 +199,18 @@ export default function BillingPage() {
   return (
     <div className="page">
       <PageHead title={t('billing.title')}>
-        {mayBill && <button type="button" onClick={openCreate} className="btn btn-primary">{t('billing.createInvoice')}</button>}
+        {mayBill && <button type="button" onClick={openCreate} className="btn btn-primary">{Icons.billing}{t('billing.createInvoice')}</button>}
       </PageHead>
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
         <Sheet label="Invoices">
           <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 px-5 pt-4 pb-3 max-md:px-4">
-            <dl className="flex flex-wrap gap-x-10 gap-y-3">
+            <dl className={cn('flex flex-wrap gap-x-10 gap-y-3', isUpdating && 'is-updating')} aria-busy={isUpdating}>
               {([['Pending', t('billing.outstanding'), 'billing.pendingInvoices'], ['Paid', t('billing.collectedRevenue'), 'billing.paidInvoices']] as const).map(([status, label, countKey]) => (
                 <div key={status}>
                   <dt className="text-sm text-mute">{label}</dt>
-                  <dd className="text-2xl font-semibold tabular-nums">{invoices ? fmtMoney(sum(status)) : '–'}</dd>
-                  <dd className="text-sm text-mute">{invoices ? t(countKey, { count: withStatus(status).length }) : ' '}</dd>
+                  <dd className="min-w-24 text-2xl font-semibold tabular-nums">{invoices ? fmtMoney(sum(status)) : '–'}</dd>
+                  <dd className="min-h-[1lh] text-sm text-mute">{invoices ? t(countKey, { count: withStatus(status).length }) : ' '}</dd>
                 </div>
               ))}
             </dl>
@@ -221,15 +225,16 @@ export default function BillingPage() {
           </div>
           <SearchBox value={search} onChange={setSearch} label="Find an invoice by patient, OPD number, phone or invoice number" placeholder="Patient, OPD number, phone or invoice number" className="mx-5 mb-2 max-md:mx-4" />
           <Tabs label="Show" value={filterStatus} onChange={setFilterStatus} items={[
-            { key: 'Pending', label: t('status.pending'), count: invoices && withStatus('Pending').length },
-            { key: 'Paid', label: t('status.paid'), count: invoices && withStatus('Paid').length },
-            { key: 'Cancelled', label: t('status.cancelled'), count: invoices && withStatus('Cancelled').length },
-            { key: '', label: t('billing.filterAll'), count: invoices?.length },
+            { key: 'Pending', label: t('status.pending'), count: invoices ? withStatus('Pending').length : null },
+            { key: 'Paid', label: t('status.paid'), count: invoices ? withStatus('Paid').length : null },
+            { key: 'Cancelled', label: t('status.cancelled'), count: invoices ? withStatus('Cancelled').length : null },
+            { key: '', label: t('billing.filterAll'), count: invoices ? invoices.length : null },
           ]} />
           {patientsFailed && <LoadError what="patient names" onRetry={() => void refetchPatients()} className="mt-4 mb-1" />}
 
-          {isLoading ? <Loading rows={6} label="Loading invoices…" />
-            : isError || !invoices ? <LoadError what="invoices" onRetry={() => void refetch()} className="mt-5" />
+          {isError && invoices && <LoadError what="the newest invoices" onRetry={() => void refetch()} className="mt-4 mb-1" />}
+          {isLoading ? <Loading shape="table" rows={7} label="Loading invoices…" />
+            : !invoices ? <LoadError what="invoices" onRetry={() => void refetch()} className="mt-5" />
             : invoices.length === 0 ? <Empty title={t('billing.noInvoices')} sub={startDate || endDate ? `There is no invoice ${period}.` : t('billing.noInvoicesSub')} action={(startDate || endDate) && <button type="button" onClick={showAllDates} className="btn">Show all dates</button>} />
             : displayed.length === 0 ? (
               !wanted && filterStatus === 'Pending'
@@ -238,7 +243,7 @@ export default function BillingPage() {
                   ? <button type="button" onClick={() => setFilterStatus('')} className="btn">Look in all invoices</button>
                   : <button type="button" onClick={() => { setSearch(''); setFilterStatus('') }} className="btn">Show all invoices</button>} />
             ) : (
-              <table className="data-table is-cards">
+              <table className={cn('data-table is-cards', isUpdating && 'is-updating')} aria-busy={isUpdating}>
                 <thead>
                   <tr><th>{t('billing.colInvoice')}</th><th>{t('billing.colPatient')}</th><th>{t('billing.colItems')}</th><th>{t('settings.colStatus')}</th><th className="num">{t('billing.colAmount')}</th><th><span className="sr-only">Actions</span></th></tr>
                 </thead>
@@ -266,8 +271,8 @@ export default function BillingPage() {
                           <span className="mb-1 block font-semibold tabular-nums md:hidden">{fmtMoney(invoice.amount)}</span>
                           <span className="flex justify-end">
                             {invoice.status === 'Pending'
-                              ? mayBill && <button type="button" onClick={() => setPayingInvoice(invoice)} className="btn btn-sm" aria-label={`Collect payment from ${name}, invoice ${invoice.id}`}>Collect</button>
-                              : <button type="button" onClick={() => print(invoice)} className="btn btn-quiet btn-sm" aria-label={`Print invoice ${invoice.id} of ${name}`}>Print</button>}
+                              ? mayBill && <button type="button" onClick={() => { updateStatus.reset(); setPayingInvoice(invoice) }} className="btn btn-sm" aria-label={`Collect payment from ${name}, invoice ${invoice.id}`}>{Icons.rupee}Collect</button>
+                              : <button type="button" onClick={() => print(invoice)} className="btn btn-quiet btn-icon btn-sm" aria-label={`Print invoice ${invoice.id} of ${name}`} data-tip="Print">{Icons.print}</button>}
                           </span>
                         </td>
                       </tr>
@@ -294,9 +299,9 @@ export default function BillingPage() {
         <Modal placement="side" size="md" title={`Invoice ${opened.id}`} onClose={() => setOpened(null)}
           sub={live && [nameOf(live), ageSex(livePatient), livePatient?.opd_number].filter(Boolean).join(', ')}
           footer={live && <>
-            <button type="button" onClick={() => print(live)} className="btn">Print</button>
-            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => setEditingInvoice(live)} className="btn">{t('common.edit')}</button>}
-            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => setPayingInvoice(live)} className="btn btn-primary">Collect payment</button>}
+            <button type="button" onClick={() => print(live)} className="btn">{Icons.print}Print</button>
+            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => setEditingInvoice(live)} className="btn">{Icons.edit}{t('common.edit')}</button>}
+            {mayBill && live.status === 'Pending' && <button type="button" onClick={() => { updateStatus.reset(); setPayingInvoice(live) }} className="btn btn-primary">{Icons.rupee}Collect payment</button>}
           </>}>
           {live ? <>
             <p className="mb-3 flex flex-wrap items-center gap-x-3">
@@ -307,9 +312,9 @@ export default function BillingPage() {
             <InvoiceLines invoice={live} />
             {clinic.isError && <LoadError what="the clinic name and address for printing" onRetry={() => void clinic.refetch()} className="mx-0 mt-4 mb-0" />}
             <div className="mt-6 flex flex-wrap gap-2 border-t border-line pt-4">
-              {mayBill && live.status !== 'Pending' && <button type="button" onClick={() => changeStatus(live, 'Pending')} disabled={updateStatus.isPending} className="btn btn-sm">Set back to pending</button>}
-              {mayBill && live.status !== 'Cancelled' && <button type="button" onClick={() => changeStatus(live, 'Cancelled')} disabled={updateStatus.isPending} className="btn btn-sm">Cancel this invoice</button>}
-              {can(me, 'delete_billing') && <button type="button" onClick={() => setConfirmDelete(live)} className="btn btn-danger btn-sm">{t('billing.deleteInvoice')}</button>}
+              {mayBill && live.status !== 'Pending' && <button type="button" onClick={() => changeStatus(live, 'Pending')} disabled={updateStatus.isPending} className="btn btn-sm">{Icons.undo}Set back to pending</button>}
+              {mayBill && live.status !== 'Cancelled' && <button type="button" onClick={() => changeStatus(live, 'Cancelled')} disabled={updateStatus.isPending} className="btn btn-sm">{Icons.ban}Cancel this invoice</button>}
+              {can(me, 'delete_billing') && <button type="button" onClick={() => setConfirmDelete(live)} className="btn btn-danger btn-sm">{Icons.trash}{t('billing.deleteInvoice')}</button>}
             </div>
           </> : isLoading ? <Loading rows={4} label="Loading the invoice…" className="px-0" />
             : isError ? <LoadError what="this invoice" onRetry={() => void refetch()} className="mx-0" />
@@ -330,7 +335,7 @@ export default function BillingPage() {
               toast.success('Invoice saved')
             } else {
               const saved = await create.mutateAsync(data)
-              toast.success('Invoice created')
+              toast.success('Bill created')
               setOpened({ id: saved.id, saved })
             }
             closeForm()
@@ -346,17 +351,18 @@ export default function BillingPage() {
           onClose={() => setPayingInvoice(null)}
           onSave={data => {
             updateStatus.mutate({ id: payingInvoice.id, data }, {
-              onSuccess: paid => { keepOpenCopy(paid); toast.success(<span>Payment saved. <button type="button" className="link" onClick={() => print(paid)}>Print receipt</button></span>) },
+              onSuccess: paid => { setPayingInvoice(null); keepOpenCopy(paid); toast.success(<span>Payment saved. <button type="button" className="link" onClick={() => print(paid)}>Print receipt</button></span>) },
             })
-            setPayingInvoice(null)
           }}
+          isSaving={updateStatus.isPending}
+          error={updateStatus.error}
         />
       )}
 
       {confirmDelete && (
         <Modal size="sm" title={t('billing.deleteTitle')} onClose={() => setConfirmDelete(null)} footer={<>
           <button type="button" onClick={() => setConfirmDelete(null)} className="btn">{t('common.cancel')}</button>
-          <button type="button" onClick={() => { remove.mutate(confirmDelete.id, { onSuccess: () => { toast.success('Invoice deleted') } }); setConfirmDelete(null); setOpened(null) }} className="btn btn-danger">{t('common.delete')}</button>
+          <button type="button" onClick={() => { remove.mutate(confirmDelete.id, { onSuccess: () => { toast.success('Invoice deleted') } }); setConfirmDelete(null); setOpened(null) }} className="btn btn-danger">{Icons.trash}{t('common.delete')}</button>
         </>}>
           <p>{t('billing.deleteConfirmPre')} <strong className="font-semibold">#{confirmDelete.id}</strong> {t('billing.deleteConfirmPost')}</p>
         </Modal>

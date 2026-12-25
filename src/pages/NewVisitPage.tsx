@@ -29,7 +29,7 @@ import { OpenLoopsModal } from '../components/OpenLoopsModal'
 import { MedicationIntelligenceModal } from '../components/MedicationIntelligenceModal'
 import { SmartPlanExtractionModal } from '../components/SmartPlanExtractionModal'
 import { AllergyTag, Empty, Loading, LoadError, Modal, Notice, VisitStatus } from '../components/ui'
-import { ComplaintsEntry, DiagnosesEntry, FollowupEntry, NotesEntry, TreatmentsEntry, VitalsEntry } from './visit/entries'
+import { ComplaintsEntry, DiagnosesEntry, FollowupEntry, NotesEntry, TreatmentsEntry, VitalsEntry, VitalsLoading } from './visit/entries'
 import type { ComplaintRow, DiagnosisRow, SectionKey, TreatmentRow } from './visit/entries'
 import { findConflicts, withoutDose } from './visit/copied'
 import type { CopiedVisit } from './visit/copied'
@@ -38,7 +38,7 @@ import { LabsEntry } from './visit/LabsEntry'
 import type { LabItem } from './visit/LabsEntry'
 import { SignDialog } from './visit/SignDialog'
 import { alreadyOrdered, finishedAtVisit, latestPerTest } from '../utils/labResults'
-import { consultationPath, localDate } from '../utils/workflow'
+import { can, consultationPath, localDate } from '../utils/workflow'
 import { fmtDate, fmtDateTime, fmtDay, fmtTime, patientName, utc } from '../utils/format'
 import { cn } from '../utils/cn'
 import type { PrescriptionInput, VisitPayload, VisitResponse, VisitLabOrderIntent } from '../types'
@@ -49,7 +49,13 @@ type Panel = 'ask' | 'prepare' | 'changes' | 'loops' | 'medicines' | 'plan' | 's
 const detailOf = (error: unknown, fallback: string) =>
   isAxiosError(error) ? (error.response?.data as { detail?: string })?.detail || error.message : fallback
 
+/** A new note for each patient, so that nothing written for one can stay in the form under the name of the next. */
 export default function NewVisitPage() {
+  const [params] = useSearchParams()
+  return <VisitNote key={params.get('patient_id')} />
+}
+
+function VisitNote() {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -83,7 +89,7 @@ export default function NewVisitPage() {
     queryFn: () => getAllergies(patientId),
     enabled: !!patientId,
   })
-  const { data: vitalConfigs, isError: vitalsFailed, refetch: refetchVitals } = useVitalConfigs()
+  const { data: vitalConfigs, isPending: vitalsPending, isError: vitalsFailed, refetch: refetchVitals } = useVitalConfigs()
   const { data: statuses } = useAppointmentStatuses()
   const { data: labResults, refetch: refetchLabResults } = useLabResults(patientId)
   const createVisit = useCreateVisit()
@@ -164,7 +170,7 @@ export default function NewVisitPage() {
   const labsWaiting = selectedLabs.filter(item => !finishedLabs.some(lab => lab.catalog_id === item.id))
   const draftFields = { reason, notes, quickNotes, advice, followupDays, followupMonths, followupDate, vitals, complaints, diagnoses, treatments, prescriptions, selectedLabs, selectedCombos }
   const draftSnapshot = JSON.stringify(draftFields)
-  const hasDocumentation = !!(reason || notes || quickNotes || advice || complaints.length || diagnoses.length || treatments.length || prescriptions.length || selectedLabs.length || selectedCombos.length || Object.keys(vitals).length)
+  const hasDocumentation = !!(reason || notes || quickNotes || advice || complaints.length || diagnoses.length || treatments.length || prescriptions.length || selectedLabs.length || selectedCombos.length || Object.values(vitals).some(Boolean))
   const hasUnsavedChanges = !isSigned && (savedSnapshot === null ? hasDocumentation : savedSnapshot !== draftSnapshot)
   useEffect(() => {
     if (editingVersion !== null && savedSnapshot === null) setSavedSnapshot(draftSnapshot)
@@ -472,6 +478,7 @@ export default function NewVisitPage() {
   const isEditing = searchParams.get('edit') === 'true'
   if (!appointmentId && !isEditing) {
     const pending = patientAppointments?.filter(a => !['Completed', 'Cancelled', 'No Show'].includes(a.status)) || []
+    const canBook = can(me, 'manage_appointments')
     const addWalkIn = () => createAppointment.mutate({
       patient_id: patientId, doctor_id: doctorId, appointment_type_id: null, appointment_time: `${localDate()}T${new Date().toTimeString().slice(0, 8)}`, status: 'Scheduled',
     }, {
@@ -482,10 +489,13 @@ export default function NewVisitPage() {
       },
     })
     return (
-      <Modal onClose={() => navigate(-1)} title="Which appointment is this for?" sub={patient ? patientName(patient) : undefined} size="sm"
+      <Modal onClose={() => navigate(-1)} title="Which appointment is this for?" sub={patientName(patient, '…')} size="sm"
         footer={<><button type="button" className="btn btn-quiet mr-auto" onClick={() => navigate(-1)}>{t('visit.goBack')}</button>
-          <button type="button" className={cn('btn', !pending.length && 'btn-primary')} disabled={createAppointment.isPending || appointmentsLoading} onClick={addWalkIn}>{createAppointment.isPending ? 'Adding…' : 'Add a walk-in now'}</button></>}>
-        {appointmentsLoading ? <Loading rows={2} className="px-0" />
+          {/* Offered only to those the server lets book. The usual doctor role may not. */}
+          {canBook && <button type="button" className={cn('btn', !appointmentsLoading && !pending.length && 'btn-primary')} disabled={createAppointment.isPending || appointmentsLoading} onClick={addWalkIn}>{Icons.walkIn}{createAppointment.isPending ? 'Adding…' : 'Add a walk-in now'}</button>}</>}>
+        {/* Room for two from the start. A dialog that grows moves its buttons away from under the finger. */}
+        <div className="min-h-28">
+        {appointmentsLoading ? <div role="status"><span className="sr-only">Loading…</span>{[0, 1].map(row => <span key={row} aria-hidden="true" className="flex h-14 items-center gap-5"><span className="skeleton size-7" /><span className="grid gap-2"><span className="skeleton h-3.5 w-40" /><span className="skeleton h-3 w-24" /></span></span>)}</div>
           : appointmentsFailed ? <LoadError what="appointments" onRetry={() => void refetchAppointments()} className="mx-0" />
           : pending.length ? (
             <ul className="-mx-2.5">
@@ -495,14 +505,15 @@ export default function NewVisitPage() {
                     if (app.encounter_id && app.encounter_status !== 'Completed') { setEditingEncounterId(app.encounter_id); void loadDraft(app.encounter_id) }
                     navigate(consultationPath(app), { replace: true })
                   }}>
-                    <span className="token w-8 text-xl">{app.token_number || '–'}</span>
+                    <span className="token min-w-10 text-xl">{app.token_number || '–'}</span>
                     <span className="flex-1"><span className="block font-semibold">{fmtDateTime(app.appointment_time)}</span><span className="block text-sm text-mute">{app.appointment_type?.name}</span></span>
                     <VisitStatus status={app.status} />
                   </button>
                 </li>
               ))}
             </ul>
-          ) : <p className="text-mute">There is no open appointment for this patient. Add a walk-in to start writing.</p>}
+          ) : <p className="text-mute">There is no open appointment for this patient. {canBook ? 'Add a walk-in to start writing.' : 'Ask the front desk to add a walk-in first.'}</p>}
+        </div>
       </Modal>
     )
   }
@@ -510,7 +521,9 @@ export default function NewVisitPage() {
   const name = patientName(patient, '…')
   const chartPath = `/patients/${patientId}`
   const isPending = createVisit.isPending || updateVisit.isPending
-  const canWrite = canManageClinical && !isSigned
+  // An empty form would look like an empty draft, and what is typed into it would be replaced when the draft arrives.
+  const isDraftMissing = !!editingEncounterId && editingVersion === null
+  const canWrite = canManageClinical && !isSigned && !isDraftMissing
   const activeAllergies = allergyRecords.data?.filter(item => item.status === 'Active') ?? []
   const lastVisit = history?.find(visit => visit.encounter.status === 'Completed' && visit.encounter.id !== editingEncounterId)
   const written = (rows: string[]) => rows.map(row => row.trim()).filter(Boolean)
@@ -548,12 +561,12 @@ export default function NewVisitPage() {
 
   const mainActions = isNoShowOrCancelled ? <>
     <button type="button" className="btn" onClick={() => setStatus('Ongoing')}>Back to the note</button>
-    <button type="button" className="btn btn-primary" disabled={isPending || !canManageClinical} onClick={() => void performSave(status)}>{isPending ? 'Saving…' : status === 'Cancelled' ? 'Cancel this visit' : 'Save as did not come'}</button>
+    <button type="button" className="btn btn-primary" disabled={isPending || !canManageClinical} onClick={() => void performSave(status)}>{status === 'Cancelled' ? Icons.ban : Icons.check}{isPending ? 'Saving…' : status === 'Cancelled' ? 'Cancel this visit' : 'Save as did not come'}</button>
   </> : canStartConsultation ? (
-    <button type="button" className="btn btn-primary" onClick={() => void startConsultation()} disabled={isStarting || !canManageClinical}>{isStarting ? 'Starting…' : 'Start consultation'}</button>
+    <button type="button" className="btn btn-primary" onClick={() => void startConsultation()} disabled={isStarting || !canManageClinical}>{Icons.stethoscope}{isStarting ? 'Starting…' : 'Start consultation'}</button>
   ) : <>
     <button type="button" className="btn" disabled={isPending || !canWrite} onClick={() => void performSave('Ongoing', true)}>Save draft</button>
-    <button type="button" className="btn btn-primary" disabled={isPending || !canWrite} onClick={openReview}>Review and sign</button>
+    <button type="button" className="btn btn-primary" disabled={isPending || !canWrite} onClick={openReview}>{Icons.check}Review and sign</button>
   </>
 
   return (
@@ -567,11 +580,11 @@ export default function NewVisitPage() {
             { label: 'Visit report', icon: Icons.note, onSelect: () => handlePrint('report') },
           ]}>{Icons.print}</MenuButton>
           <MenuButton label="More" className="btn-icon" items={[
-            { label: 'Before you see them', icon: Icons.clipboard, onSelect: () => setPanel('prepare') },
+            { label: 'Before you see them', icon: Icons.eye, onSelect: () => setPanel('prepare') },
             { label: 'Ask about this patient', icon: Icons.messages, onSelect: () => ask() },
             { label: 'Print prescription', icon: Icons.print, onSelect: () => handlePrint('prescription'), disabled: !patient || !!printType },
             { label: 'Print visit report', icon: Icons.print, onSelect: () => handlePrint('report'), disabled: !patient || !!printType },
-            ...endings.map(ending => ({ label: ending === 'Cancelled' ? 'Cancel this visit' : 'Patient did not come', icon: Icons.minus, onSelect: () => { setStatus(ending); setSaveError('') }, disabled: isSigned || status === ending })),
+            ...endings.map(ending => ({ label: ending === 'Cancelled' ? 'Cancel this visit' : 'Patient did not come', icon: ending === 'Cancelled' ? Icons.ban : Icons.minus, onSelect: () => { setStatus(ending); setSaveError('') }, disabled: isSigned || status === ending })),
           ]}>{Icons.more}</MenuButton>
           <div className="flex gap-2 max-md:hidden">{mainActions}</div>
         </>} />
@@ -592,13 +605,13 @@ export default function NewVisitPage() {
           {lisOrderError && labOrderIntent?.status !== 'ACCEPTED' && (
             <Notice tone="warn" role="alert" title="The visit is saved. The lab order is not sent yet.">
               <p>{lisOrderError}</p>
-              <div className="mt-2 flex gap-2"><button type="button" className="btn btn-sm" disabled={isRetryingLisOrder} onClick={() => void handleRetryLisOrder()}>{isRetryingLisOrder ? 'Sending…' : 'Send again'}</button><button type="button" className="btn btn-quiet btn-sm" onClick={() => navigate(chartPath)}>Open chart</button></div>
+              <div className="mt-2 flex gap-2"><button type="button" className="btn btn-sm" disabled={isRetryingLisOrder} onClick={() => void handleRetryLisOrder()}>{Icons.send}{isRetryingLisOrder ? 'Sending…' : 'Send again'}</button><button type="button" className="btn btn-quiet btn-sm" onClick={() => navigate(chartPath)}>{Icons.clipboard}Open chart</button></div>
             </Notice>
           )}
         </div>
       )}
 
-      <div ref={scroller} id="visit-content-scroll" className="strip-below print:hidden" onScroll={onScroll}>
+      <div ref={scroller} id="visit-content-scroll" className="strip-below relative [scrollbar-gutter:stable] print:hidden" onScroll={onScroll}>
         {isNoShowOrCancelled ? (
           <section className="sheet"><Empty title={status === 'Cancelled' ? 'This visit will be cancelled' : `${name} did not come`} sub="Nothing clinical is recorded for this visit. Save it, or go back to the note." action={<span className="flex flex-wrap justify-center gap-2 max-md:hidden">{mainActions}</span>} /></section>
         ) : (
@@ -608,15 +621,17 @@ export default function NewVisitPage() {
                 <p className="text-mute">
                   {canStartConsultation ? 'The visit has not started. Look at the record, then start the consultation to write.'
                     : copied ? <><b className="font-semibold text-pen">Blue</b> is from today. <b className="font-semibold text-ink">The rest</b> was copied from {fmtDate(utc(copied.date))}.</>
+                    : isDraftMissing ? ''
                     : carryStatus === 'none' || (history && !lastVisit) ? 'This is the first visit here.'
                     : lastVisit ? `Last seen ${fmtDate(utc(lastVisit.encounter.encounter_date))}${lastVisit.encounter.reason ? `: ${lastVisit.encounter.reason}` : ''}` : ''}
                 </p>
                 {(savedAt || hasUnsavedChanges) && <span role="status" className={cn('text-sm lg:hidden', hasUnsavedChanges ? 'text-warn' : 'text-mute')}>{saveState}</span>}
                 <span className="-mr-2 ml-auto flex flex-wrap">
-                  <button type="button" className="btn btn-quiet btn-sm xl:hidden" onClick={() => setPanel('summary')}>Patient summary</button>
-                  {lastVisit && canWrite && !canStartConsultation && <button type="button" className="btn btn-quiet btn-sm" disabled={carryStatus === 'loading'} onClick={() => void copyLastVisit()} title="Fills the empty parts of this note. Vitals are not copied.">{carryStatus === 'loading' ? 'Copying…' : 'Copy last visit'}</button>}
+                  <button type="button" className="btn btn-quiet btn-sm xl:hidden" onClick={() => setPanel('summary')}>{Icons.clipboard}Patient summary</button>
+                  {lastVisit && canWrite && !canStartConsultation && <button type="button" className="btn btn-quiet btn-sm" disabled={carryStatus === 'loading'} onClick={() => void copyLastVisit()} data-tip="Fills the empty parts of this note. Vitals are not copied.">{Icons.copy}{carryStatus === 'loading' ? 'Copying…' : 'Copy last visit'}</button>}
                 </span>
               </div>
+              {isDraftMissing ? carryStatus === 'error' ? <p className="px-5 py-10 text-center text-mute">The note is not shown, because it could not be loaded.</p> : <Loading rows={9} label="Loading the draft…" className="py-7" /> : <>
               <ComplaintsEntry reason={reason} onReason={setReason} copied={copied} rows={complaints} onAdd={addComplaint} onRemove={removeComplaint} onUpdate={updateComplaint} />
               <NotesEntry notes={notes} onNotes={setNotes} quickNotes={quickNotes} onQuickNotes={setQuickNotes} copied={copied}>
                 <ClinicalAiAssistant disabled={!canWrite} data={{
@@ -630,6 +645,7 @@ export default function NewVisitPage() {
                 }} onApply={text => setNotes(existing => [existing.trim(), text].filter(Boolean).join('\n\n'))} />
               </NotesEntry>
               {vitalsFailed && <LoadError what="the list of vitals" onRetry={() => void refetchVitals()} className="mt-5" />}
+              {vitalsPending && <VitalsLoading />}
               {!!vitalConfigs?.length && <VitalsEntry configs={vitalConfigs} values={vitals} onChange={(id, value) => setVitals(now => ({ ...now, [id]: value }))} last={lastVisit?.vitals} lastDate={lastVisit && fmtDate(utc(lastVisit.encounter.encounter_date))} />}
               <DiagnosesEntry rows={diagnoses} onAdd={addDiagnosis} onRemove={removeDiagnosis} onUpdate={updateDiagnosis} readOnly={!canManageClinical} copied={copied} />
               <TreatmentsEntry rows={treatments} onAdd={addTreatment} onRemove={removeTreatment} onUpdate={updateTreatment} readOnly={!canManageClinical} advice={advice} onAdvice={setAdvice} onReadPlan={() => setPanel('plan')} copied={copied} />
@@ -641,6 +657,7 @@ export default function NewVisitPage() {
                 onDays={value => { setFollowupDays(value ? Number(value) : ''); setFollowupMonths(''); setFollowupDate('') }}
                 onMonths={value => { setFollowupMonths(value ? Number(value) : ''); setFollowupDays(''); setFollowupDate('') }}
                 onDate={value => { setFollowupDate(value); setFollowupDays(''); setFollowupMonths('') }} />
+              </>}
             </div>
             <aside className="sticky top-0 hidden max-h-[calc(100dvh-13rem)] overflow-y-auto xl:block">{context}</aside>
           </div>

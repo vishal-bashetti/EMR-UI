@@ -51,6 +51,8 @@ export function PatientBrainSidebar({
 
   const brain = summary.data
   const loops = openItems.data ?? brain?.open_loops ?? []
+  // Both parts come in at once. One by one, the second pushes the first down while it is being read.
+  const isWaiting = summary.isLoading || openItems.isLoading
   const failed = [summary, openItems].filter(query => query.isError)
   const attention = brain?.needs_attention.filter(item => item.type !== 'overdue_loop') ?? []
   const openCount = loops.filter(loop => loop.status === 'pending' || loop.status === 'overdue').length
@@ -67,14 +69,15 @@ export function PatientBrainSidebar({
   return (
     <aside aria-label="At a glance">
       {/* The server writes this time in UTC, without saying so. */}
-      <Sheet title="At a glance" sub={brain && `As of ${fmtTime(`${brain.generated_at.replace(' ', 'T')}Z`)}`}>
+      <Sheet title="At a glance" sub={isWaiting ? '\u00a0' : brain && `As of ${fmtTime(`${brain.generated_at.replace(' ', 'T')}Z`)}`}>
         <div className="sheet-pad grid gap-4 text-base">
+          {isWaiting ? <Loading rows={11} label="Loading the summary…" className="px-0 pt-1 pb-6" /> : <>
           {failed.length > 0 && <LoadError className="mx-0 mb-0" onRetry={() => failed.forEach(query => void query.refetch())}
             what={`${[summary.isError && 'the summary', openItems.isError && 'the open items'].filter(Boolean).join(' and ')}${summary.isError ? '. Results that need a decision may be missing here' : ''}`} />}
-          {summary.isLoading && <Loading rows={3} label="Loading the summary…" className="px-0 py-0" />}
           <Flagged title="Needs your decision" items={brain?.needs_decision ?? []} />
           <OpenItems title="Overdue" show="late" limit={SHOWN} loops={loops} />
           <Flagged title="Worth checking" items={attention} />
+          {/* Never shown before the part above is there. They would slide down just as someone presses one. */}
           <ul className="-mx-2.5 border-t border-line pt-2">
             {links.map(link => (
               <li key={link.label}>
@@ -86,6 +89,7 @@ export function PatientBrainSidebar({
               </li>
             ))}
           </ul>
+          </>}
         </div>
       </Sheet>
     </aside>

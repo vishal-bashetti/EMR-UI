@@ -7,6 +7,7 @@ import { Icons } from '../../components/Icons'
 import { Empty, Field, Loading, LoadError, Notice, SearchBox, Sheet } from '../../components/ui'
 import { fmtMoney, plural } from '../../utils/format'
 import { ConfirmModal, FormModal } from './parts'
+import { counted } from './helpers'
 import type { LabCatalogItem, LabComboCatalogItem } from '../../types'
 
 const priceText = (price: number) => price ? String(price) : ''
@@ -75,10 +76,10 @@ function RowActions({ name, active, busy, onEdit, onDeactivate, onActivate }: { 
   return (
     <td className="card-side">
       <span className="flex justify-end gap-1.5">
-        <button type="button" className="btn btn-sm" aria-label={`Edit ${name}`} onClick={onEdit}>{t('common.edit', 'Edit')}</button>
+        <button type="button" className="btn btn-sm" aria-label={`Edit ${name}`} onClick={onEdit}>{Icons.edit}{t('common.edit', 'Edit')}</button>
         {active
-          ? <button type="button" className="btn btn-danger btn-sm" aria-label={`Deactivate ${name}`} onClick={onDeactivate}>{t('settings.deactivate', 'Deactivate')}</button>
-          : <button type="button" className="btn btn-sm" aria-label={`Activate ${name}`} disabled={busy} onClick={onActivate}>{t('settings.activate', 'Activate')}</button>}
+          ? <button type="button" className="btn btn-danger btn-sm" aria-label={`Deactivate ${name}`} onClick={onDeactivate}>{Icons.ban}{t('settings.deactivate', 'Deactivate')}</button>
+          : <button type="button" className="btn btn-sm" aria-label={`Activate ${name}`} disabled={busy} onClick={onActivate}>{Icons.check}{t('settings.activate', 'Activate')}</button>}
       </span>
     </td>
   )
@@ -99,9 +100,9 @@ export default function LabCatalogSection({ canEdit }: { canEdit: boolean }) {
 
   // With a lab system set up, both lists come from it even while it is offline, so nothing can be edited here.
   const fromLis = !!lis.data?.configured
-  const editable = canEdit && lis.isSuccess && !fromLis
-  // The list hooks wait for the lab system's status, so a failed status means neither list was loaded.
-  const failed = lis.isError ? lis : null
+  const editable = canEdit && !!lis.data && !fromLis
+  // The list hooks wait for the lab system's status, so without any status neither list was loaded. A later refresh that fails keeps them.
+  const failed = lis.isError && !lis.data ? lis : null
   const wanted = search.trim().toLowerCase()
   const testRows = (tests.data ?? []).filter(test => !wanted || [test.name, test.description].filter(Boolean).join(' ').toLowerCase().includes(wanted))
 
@@ -123,13 +124,13 @@ export default function LabCatalogSection({ canEdit }: { canEdit: boolean }) {
         ? <Notice>Tests, combos and prices come from the connected lab system (LIS). Change them there.</Notice>
         : <Notice tone="warn" title="The lab system is not answering">Tests and combos come from it, so they may be missing below. Check the connection under Lab system (LIS).</Notice>)}
 
-      <Sheet title={tests.data && !failed && !tests.isError ? t('settings.labCatalogCount', { count: tests.data.length }) : t('settings.tabLab')} sub="Tests doctors can order, with the price that goes on the bill."
+      <Sheet title={counted(t('settings.labCatalogCount', { count: tests.data?.length ?? 0 }), !!tests.data && !tests.isLoading && !failed)} sub="Tests doctors can order, with the price that goes on the bill."
         actions={<>
-          {!!tests.data?.length && <SearchBox value={search} onChange={setSearch} label="Filter the tests" placeholder="Filter this list" className="w-48 max-md:flex-1" />}
-          {editable && <button type="button" className="btn btn-primary" onClick={() => setDialog({ kind: 'test' })}>{Icons.plus}{t('settings.addTest')}</button>}
+          {(tests.isLoading || !!tests.data?.length) && <SearchBox value={search} onChange={setSearch} label="Filter the tests" placeholder="Filter this list" className="w-48 max-md:flex-1" />}
+          {(editable || (canEdit && lis.isPending)) && <button type="button" className="btn btn-primary" disabled={!editable} onClick={() => setDialog({ kind: 'test' })}>{Icons.plus}{t('settings.addTest')}</button>}
         </>}>
-        {tests.isLoading ? <Loading rows={6} label="Loading lab tests…" />
-          : failed || tests.isError ? <LoadError what="the lab tests" onRetry={() => void (failed ?? tests).refetch()} />
+        {tests.isLoading ? <Loading shape="table" rows={8} label="Loading lab tests…" />
+          : failed || (tests.isError && !tests.data?.length) ? <LoadError what="the lab tests" onRetry={() => void (failed ?? tests).refetch()} />
           : !tests.data?.length ? <Empty title={t('settings.noLabTests')} />
           : testRows.length === 0 ? <Empty title="No tests match" action={<button type="button" className="btn" onClick={() => setSearch('')}>Show all tests</button>} />
           : (
@@ -150,10 +151,11 @@ export default function LabCatalogSection({ canEdit }: { canEdit: boolean }) {
           )}
       </Sheet>
 
-      <Sheet title={combos.data && !failed && !combos.isError ? `Combo tests (${combos.data.length})` : 'Combo tests'} sub="Several tests ordered together for one price."
+      {/* Comes after the tests: it names them, and it does not slide down when they arrive. */}
+      {!tests.isLoading && <Sheet title={counted(`Combo tests (${combos.data?.length})`, !!combos.data && !combos.isLoading && !failed)} sub="Several tests ordered together for one price."
         actions={editable && <button type="button" className="btn" onClick={() => setDialog({ kind: 'combo' })}>{Icons.plus}Add combo</button>}>
-        {combos.isLoading ? <Loading rows={3} label="Loading combo tests…" />
-          : failed || combos.isError ? <LoadError what="the combo tests" onRetry={() => void (failed ?? combos).refetch()} />
+        {combos.isLoading ? <Loading shape="table" rows={2} label="Loading combo tests…" />
+          : failed || (combos.isError && !combos.data?.length) ? <LoadError what="the combo tests" onRetry={() => void (failed ?? combos).refetch()} />
           : !combos.data?.length ? <Empty title="No combo tests yet" />
           : (
             <table className="data-table is-cards">
@@ -171,18 +173,18 @@ export default function LabCatalogSection({ canEdit }: { canEdit: boolean }) {
               </tbody>
             </table>
           )}
-      </Sheet>
+      </Sheet>}
 
       {dialog?.kind === 'test' && <TestModal test={dialog.test} onClose={close} />}
       {dialog?.kind === 'combo' && <ComboModal combo={dialog.combo} tests={tests.data ?? []} onClose={close} />}
       {dialog?.kind === 'stopTest' && dialog.test && (
-        <ConfirmModal title={`Deactivate ${dialog.test.name}?`} save={t('settings.deactivate', 'Deactivate')} done="Test deactivated" onClose={close}
+        <ConfirmModal icon={Icons.ban} title={`Deactivate ${dialog.test.name}?`} save={t('settings.deactivate', 'Deactivate')} done="Test deactivated" onClose={close}
           onSave={() => setTestActive(dialog.test!, false)} failed="Could not deactivate the test.">
           <p>It is marked inactive. You can activate it again here.</p>
         </ConfirmModal>
       )}
       {dialog?.kind === 'stopCombo' && dialog.combo && (
-        <ConfirmModal title={`Deactivate ${dialog.combo.name}?`} save={t('settings.deactivate', 'Deactivate')} done="Combo deactivated" onClose={close}
+        <ConfirmModal icon={Icons.ban} title={`Deactivate ${dialog.combo.name}?`} save={t('settings.deactivate', 'Deactivate')} done="Combo deactivated" onClose={close}
           onSave={() => setComboActive(dialog.combo!, false)} failed="Could not deactivate the combo.">
           <p>It is marked inactive. You can activate it again here.</p>
         </ConfirmModal>

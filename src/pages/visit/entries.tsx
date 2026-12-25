@@ -37,7 +37,7 @@ const AddRow = ({ onClick, label }: { onClick: () => void; label: string }) => (
   <button type="button" onClick={onClick} className="btn btn-quiet btn-sm -ml-2">{Icons.plus}{label}</button>
 )
 const RemoveRow = ({ onClick, label }: { onClick: () => void; label: string }) => (
-  <button type="button" onClick={onClick} className="x-btn" aria-label={label} title={label}>{Icons.x}</button>
+  <button type="button" onClick={onClick} className="x-btn" aria-label={label} data-tip={label}>{Icons.x}</button>
 )
 
 /** A text field that can be filled from the clinic's saved texts, and saved as one. */
@@ -77,7 +77,7 @@ export function TemplateField({ label, value, onChange, placeholder, type, multi
         : <input {...shared} onChange={event => onChange(event.target.value)} />}
       {hint && <p id={`${id}-hint`} className="field-hint">{hint}</p>}
       <Modal open={naming} onClose={() => setNaming(false)} size="sm" title="Save this text" sub={`It will be offered under “${label}” in every visit.`}
-        footer={<><button type="button" className="btn" onClick={() => setNaming(false)}>Cancel</button><button type="button" className="btn btn-primary" disabled={!name.trim() || create.isPending} onClick={() => void save()}>{create.isPending ? 'Saving…' : 'Save text'}</button></>}>
+        footer={<><button type="button" className="btn" onClick={() => setNaming(false)}>Cancel</button><button type="button" className="btn btn-primary" disabled={!name.trim() || create.isPending} onClick={() => void save()}>{Icons.check}{create.isPending ? 'Saving…' : 'Save text'}</button></>}>
         <Field label="Name"><input data-autofocus className="input" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} placeholder="Diabetes diet advice" /></Field>
       </Modal>
     </div>
@@ -119,6 +119,19 @@ export function NotesEntry({ notes, onNotes, quickNotes, onQuickNotes, copied, c
       <TemplateField type="notes" label={t('visit.notes')} value={notes} onChange={onNotes} placeholder={t('visit.notesPlaceholder')} hint="Stays in the record. Not printed." inputClassName={cn('min-h-24', pen(notes, copied?.notes))} />
       <TemplateField type="quickNotes" label={t('visit.quickNotes')} value={quickNotes} onChange={onQuickNotes} placeholder={t('visit.quickNotesPlaceholder')} hint="Printed on the visit report as clinical notes." inputClassName={cn('min-h-0', pen(quickNotes, copied?.quickNotes))} className="mt-2.5" />
       {children}
+    </Entry>
+  )
+}
+
+/** Keeps the place of the boxes, so the note does not slide down while someone types above or below. */
+export function VitalsLoading() {
+  const { t } = useTranslation()
+  return (
+    <Entry id="vitals" mark="O/E" title={t('visit.vitals')}>
+      <div role="status" className="grid grid-cols-[repeat(auto-fill,minmax(124px,1fr))] gap-x-3 gap-y-3.5">
+        <span className="sr-only">Loading…</span>
+        {Array.from({ length: 8 }, (_, box) => <span key={box} aria-hidden="true" className="grid h-[86px] content-start gap-2 pt-1"><span className="skeleton h-3 w-16" /><span className="skeleton h-9" /></span>)}
+      </div>
     </Entry>
   )
 }

@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getPatients, getPatient, createPatient, updatePatient, deletePatient, getPatientAiSummary } from '../api/patients'
 import { useSettled } from './useSettled'
+import { cachedPatient } from '../utils/queryCache'
 import type { Patient, PatientInput } from '../types'
 
 /** Without a search this is every patient of the clinic, which can be a large download: only ask where the list is shown. */
@@ -36,8 +37,11 @@ export function usePatientSearch(text: string, enabled = true) {
   }
 }
 
-export const usePatient = (id?: number) =>
-  useQuery({ queryKey: ['patients', id], queryFn: () => getPatient(id as number), enabled: !!id })
+export const usePatient = (id?: number) => {
+  const qc = useQueryClient()
+  // The name and age are usually known from the list someone came from, so the chart opens with them.
+  return useQuery({ queryKey: ['patients', id], queryFn: () => getPatient(id as number), enabled: !!id, placeholderData: () => cachedPatient(qc, id) })
+}
 
 export const usePatientAiSummary = (id?: number, enabled: boolean = false) =>
   useQuery({ queryKey: ['patients', id, 'ai_summary'], queryFn: () => getPatientAiSummary(id as number), enabled: !!id && enabled, staleTime: Infinity })

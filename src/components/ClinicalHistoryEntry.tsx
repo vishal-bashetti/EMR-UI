@@ -59,7 +59,7 @@ export function ClinicalHistoryEntry({ patientId, kind }: { patientId: number; k
     <button type="button" className="btn btn-quiet btn-sm" onClick={() => { mutation.reset(); setOpen(true) }}>{Icons.plus}{form.button}</button>
     <Modal open={open} onClose={() => setOpen(false)} keepOpen size="sm" title={form.title} sub={form.sub}
       footer={<><button type="button" className="btn" disabled={mutation.isPending} onClick={() => setOpen(false)}>Cancel</button>
-        <button type="submit" form={id} className="btn btn-primary" disabled={mutation.isPending || !ready}>{mutation.isPending ? 'Saving…' : 'Save record'}</button></>}>
+        <button type="submit" form={id} className="btn btn-primary" disabled={mutation.isPending || !ready}>{Icons.check}{mutation.isPending ? 'Saving…' : 'Save record'}</button></>}>
       <form id={id} onSubmit={event => { event.preventDefault(); mutation.mutate() }}>
         <fieldset disabled={mutation.isPending} className="grid gap-3.5 sm:grid-cols-2">
           {form.fields.map((field, index) => (

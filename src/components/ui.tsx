@@ -14,7 +14,8 @@ export function PageHead({ title, sub, children }: { title: ReactNode; sub?: Rea
     <header className="page-head">
       <div className="min-w-0">
         <h1>{title}</h1>
-        {sub && <p className="mt-0.5 text-mute">{sub}</p>}
+        {/* Pass ' ' while the line is not known yet: it keeps its place, so the title does not move. */}
+        {sub && <p className="mt-0.5 min-h-[1lh] text-mute">{sub}</p>}
       </div>
       {children && <div className="page-actions">{children}</div>}
     </header>
@@ -38,6 +39,7 @@ export function Sheet({ title, sub, actions, children, className, label }: { tit
   )
 }
 
+/** count: null means "not known yet" and keeps the place free. Never show 0 while loading. */
 export interface TabItem<K extends string> { key: K; label: ReactNode; count?: number | null; icon?: ReactNode }
 
 /** Filters a list (kind="filter") or switches the view below it (kind="view"). */
@@ -50,7 +52,7 @@ export function Tabs<K extends string>({ items, value, onChange, label, kind = '
       {items.map(item => (
         <button key={item.key} type="button" className="tab" onClick={() => onChange(item.key)}
           {...(kind === 'filter' ? { 'aria-pressed': value === item.key } : { 'aria-current': value === item.key ? 'page' as const : undefined })}>
-          {item.icon}{item.label}{item.count !== undefined && item.count !== null && <b>{item.count}</b>}
+          {item.icon}{item.label}{item.count === null ? <b aria-hidden="true" className="opacity-0">0</b> : item.count !== undefined && <b>{item.count}</b>}
         </button>
       ))}
     </div>
@@ -107,11 +109,51 @@ export function LoadError({ what, onRetry, className }: { what: string; onRetry?
   )
 }
 
-export function Loading({ rows = 4, label = 'Loading…', className }: { rows?: number; label?: string; className?: string }) {
+const WIDTHS = ['w-3/4', 'w-1/2', 'w-2/3', 'w-2/5', 'w-3/5']
+
+/**
+ * Stands where the content will be, in about its size, so nothing moves when it arrives.
+ * lines: text. table: rows of a .data-table. list: names with a line below. split: a list and what is open beside it.
+ */
+export function Loading({ rows = 4, label = 'Loading…', shape = 'lines', className }: { rows?: number; label?: string; shape?: 'lines' | 'table' | 'list' | 'split'; className?: string }) {
+  const each = (draw: (row: number) => ReactNode, count = rows) => Array.from({ length: count }, (_, row) => draw(row))
+  const listRow = (row: number) => (
+    <div key={row} className="grid h-[65px] content-center gap-2.5 border-t border-line px-5 first:border-t-0 max-md:px-4"><span className={cn('skeleton h-3.5', WIDTHS[row % 5])} /><span className="skeleton h-3 w-2/5" /></div>
+  )
   return (
-    <div role="status" className={cn('space-y-3 px-5 py-4', className)}>
+    <div role="status" className={cn(shape === 'lines' && 'px-5 py-4', className)}>
       <span className="sr-only">{label}</span>
-      {Array.from({ length: rows }, (_, row) => <div key={row} aria-hidden="true" className="skeleton h-9" />)}
+      <div aria-hidden="true">
+        {shape === 'lines' && <div className="grid gap-4">{each(row => <span key={row} className={cn('skeleton h-3.5', WIDTHS[row % 5])} />)}</div>}
+        {shape === 'list' && each(listRow)}
+        {shape === 'table' && <>
+          <div className="h-[38px] max-md:hidden" />
+          {each(row => (
+            <div key={row} className="flex h-[62px] items-center gap-8 border-t border-line px-5 max-md:h-[88px] max-md:px-4">
+              <span className="grid flex-[1.4] gap-2"><span className={cn('skeleton h-3.5', WIDTHS[row % 5])} /><span className="skeleton h-3 w-2/5" /></span>
+              <span className="flex-1 max-md:hidden"><span className="skeleton h-3.5 w-3/5" /></span>
+              <span className="flex-1 max-md:hidden"><span className="skeleton h-3.5 w-1/2" /></span>
+              <span className="skeleton h-8 w-24 flex-none max-md:h-10" />
+            </div>
+          ))}
+        </>}
+        {shape === 'split' && (
+          <div className="grid divide-line md:grid-cols-[minmax(250px,330px)_minmax(0,1fr)] md:divide-x">
+            <div><span className="skeleton m-3 h-[38px]" />{each(listRow)}</div>
+            <div className="p-5 max-md:hidden"><span className="skeleton h-6 w-52" /><span className="skeleton mt-3 h-3.5 w-72" /><div className="mt-9 grid gap-9">{each(row => <span key={row} className={cn('skeleton h-3.5', WIDTHS[row % 5])} />, 4)}</div></div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** A whole page while its code, or what the person may see, is on the way. */
+export function PageLoading({ label = 'Loading page…', shape = 'table' }: { label?: string; shape?: 'lines' | 'table' | 'list' | 'split' }) {
+  return (
+    <div className="page">
+      <div className="page-head"><span className="skeleton my-[5px] h-5 w-44" /></div>
+      <Sheet><Loading rows={7} label={label} shape={shape} /></Sheet>
     </div>
   )
 }
@@ -242,7 +284,7 @@ export function Dose(parts: DoseParts) {
 
 /** Red only for a recorded allergy. An empty list means "not checked", never "none". */
 export function AllergyTag({ records, isPending, isError, detail }: { records?: AllergyRecord[]; isPending?: boolean; isError?: boolean; detail?: boolean }) {
-  if (isPending) return <span className="text-mute">Checking allergies…</span>
+  if (isPending) return <span className="allergy allergy-wait">Checking allergies…</span>
   if (isError) return <span className="allergy allergy-unknown">{Icons.alert}Could not load allergies</span>
   const active = records?.filter(record => record.status === 'Active') ?? []
   if (!active.length) return <span className="allergy allergy-unknown">{Icons.alert}Allergies not checked yet</span>

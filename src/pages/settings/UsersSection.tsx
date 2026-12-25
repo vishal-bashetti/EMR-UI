@@ -4,9 +4,10 @@ import { toast } from 'react-toastify'
 import SignatureCanvas from 'react-signature-canvas'
 import { useCreateUser, useDeleteUser, useMe, useRoles, useUpdateUser, useUpdateUserTabs, useUploadSignature, useUsers } from '../../hooks/useUsers'
 import { Icons } from '../../components/Icons'
-import { Empty, Field, Loading, LoadError, Notice, Sheet } from '../../components/ui'
+import { Empty, Field, Notice, Sheet } from '../../components/ui'
 import { cn } from '../../utils/cn'
-import { ConfirmModal, FormModal } from './parts'
+import { ConfirmModal, FormModal, NotLoaded } from './parts'
+import { counted } from './helpers'
 import type { User } from '../../types'
 
 /** The ids the menu checks. "dashboard" is the page the menu calls Today. */
@@ -144,10 +145,9 @@ export default function UsersSection() {
   </> : <span className="text-mute">–</span>
 
   return (
-    <Sheet title={users.data ? t('settings.usersCount', { count: users.data.length }) : t('settings.tabUsers')} sub="Who can sign in, what role they have and which pages their menu shows."
+    <Sheet title={counted(t('settings.usersCount', { count: users.data?.length ?? 0 }), !!users.data)} sub="Who can sign in, what role they have and which pages their menu shows."
       actions={<button type="button" className="btn btn-primary" onClick={() => setDialog({ kind: 'add' })}>{Icons.plus}{t('settings.addUser')}</button>}>
-      {users.isPending ? <Loading rows={5} label="Loading users…" />
-        : users.isError ? <LoadError what="the users" onRetry={() => void users.refetch()} />
+      {!users.data ? <NotLoaded query={users} what="the users" rows={5} />
         : rows.length === 0 ? <Empty title="No users yet" sub="Add the people who work here so they can sign in." />
         : (
           <table className="data-table is-cards">
@@ -162,10 +162,10 @@ export default function UsersSection() {
                   <td>{user.is_active ? t('common.active') : <span className="tag">{t('common.inactive')}</span>}</td>
                   <td className="card-side max-md:![grid-row:1/span_4]">
                     <span className="flex justify-end gap-1.5 max-md:flex-col">
-                      <button type="button" className="btn btn-sm" aria-label={`Edit ${user.username}`} onClick={() => setDialog({ kind: 'edit', user })}>{t('common.edit', 'Edit')}</button>
+                      <button type="button" className="btn btn-sm" aria-label={`Edit ${user.username}`} onClick={() => setDialog({ kind: 'edit', user })}>{Icons.edit}{t('common.edit', 'Edit')}</button>
                       {isLastAdmin(user) ? null : user.is_active
-                        ? <button type="button" className="btn btn-danger btn-sm" aria-label={`Deactivate ${user.username}`} onClick={() => setDialog({ kind: 'deactivate', user })}>{t('settings.deactivate')}</button>
-                        : <button type="button" className="btn btn-sm" aria-label={`Activate ${user.username}`} disabled={updateUser.isPending} onClick={() => activate(user)}>{t('settings.activate')}</button>}
+                        ? <button type="button" className="btn btn-danger btn-sm" aria-label={`Deactivate ${user.username}`} onClick={() => setDialog({ kind: 'deactivate', user })}>{Icons.ban}{t('settings.deactivate')}</button>
+                        : <button type="button" className="btn btn-sm" aria-label={`Activate ${user.username}`} disabled={updateUser.isPending} onClick={() => activate(user)}>{Icons.check}{t('settings.activate')}</button>}
                     </span>
                   </td>
                 </tr>
@@ -179,7 +179,7 @@ export default function UsersSection() {
       {dialog?.kind === 'pages' && <MenuPagesModal user={dialog.user} onClose={close} />}
       {dialog?.kind === 'signature' && <SignatureModal user={dialog.user} onClose={close} />}
       {dialog?.kind === 'deactivate' && (
-        <ConfirmModal title={`Deactivate ${dialog.user.username}?`} save={t('settings.deactivate')} onClose={close}
+        <ConfirmModal icon={Icons.ban} title={`Deactivate ${dialog.user.username}?`} save={t('settings.deactivate')} onClose={close}
           onSave={() => deleteUser.mutateAsync(dialog.user.id)} failed={`Could not deactivate ${dialog.user.username}.`}>
           {dialog.user.id === me?.id && <Notice tone="warn">This is your own account. You will be signed out.</Notice>}
           <p>They are signed out and cannot sign in until you activate them again. What they wrote stays in the records.</p>

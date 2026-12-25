@@ -39,10 +39,10 @@ export function QuickAddMenu({ onOpenNewPatient }: QuickAddMenuProps) {
 
   const go = (path: string) => () => { setIsOpen(false); navigate(path) }
   const options = [
-    { label: 'New patient', shortcut: 'Ctrl N', icon: Icons.user, permissions: ['manage_patients', 'view_patients'],
+    { label: 'New patient', shortcut: 'Ctrl N', icon: Icons.userPlus, permissions: ['manage_patients', 'view_patients'],
       action: () => { setIsOpen(false); if (onOpenNewPatient) onOpenNewPatient(); else navigate('/patients?action=new') } },
-    { label: 'Add Walk-in', icon: Icons.clock, permissions: ['manage_appointments', 'view_appointments', 'view_patients'], action: go('/appointments?action=walkin') },
-    { label: 'New appointment', icon: Icons.calendar, permissions: ['manage_appointments', 'view_appointments', 'view_patients'], action: go('/appointments?action=book') },
+    { label: 'Add walk-in', icon: Icons.walkIn, permissions: ['manage_appointments', 'view_appointments', 'view_patients'], action: go('/appointments?action=walkin') },
+    { label: 'New appointment', icon: Icons.calendarPlus, permissions: ['manage_appointments', 'view_appointments', 'view_patients'], action: go('/appointments?action=book') },
     { label: 'New prescription', icon: Icons.pill, permissions: ['manage_clinical', 'view_clinical', 'view_patients'], action: go('/visits/new?action=start') },
     { label: 'Lab order', icon: Icons.flask, permissions: ['manage_clinical', 'view_clinical', 'view_patients'], action: go('/labs?action=new') },
   ].filter(option => option.permissions.every(permission => can(me, permission)))

@@ -4,6 +4,7 @@ import { AllergyStatus } from '../../components/AllergyStatus'
 import type { AllergyStatusProps } from '../../components/AllergyStatus'
 import { Modal, Notice } from '../../components/ui'
 import type { findConflicts } from './copied'
+import { Icons } from '../../components/Icons'
 
 /** The last look before the note is locked: what it says, what clashes, what is missing. */
 export function SignDialog({ patientName, lines, missing, noDose, conflicts, allergies, canSign, isPending, onSign, onWait, onClose }: {
@@ -20,8 +21,8 @@ export function SignDialog({ patientName, lines, missing, noDose, conflicts, all
   const blocked = conflicts.length > 0 && !checked
   const footer: ReactNode = <>
     <button type="button" className="btn btn-quiet mr-auto" onClick={onClose}>Back to note</button>
-    <button type="button" className="btn" disabled={isPending} onClick={onWait}>Save and wait for results</button>
-    <button type="button" className="btn btn-primary" disabled={isPending || !canSign || blocked} onClick={onSign}>Sign and lock</button>
+    <button type="button" className="btn" disabled={isPending} onClick={onWait}>{Icons.clock}Save and wait for results</button>
+    <button type="button" className="btn btn-primary" disabled={isPending || !canSign || blocked} onClick={onSign}>{Icons.lock}Sign and lock</button>
   </>
   return (
     <Modal onClose={onClose} keepOpen size="md" title={`Sign the note for ${patientName}?`} sub="Signing locks it. Later corrections are added underneath, the note itself stays as it is." footer={footer}>

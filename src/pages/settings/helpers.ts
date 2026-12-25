@@ -1,13 +1,10 @@
 import { useEffect } from 'react'
-import { isAxiosError } from 'axios'
 import type { Clinic, ClinicInput } from '../../types'
 
-/** What failed, then the server's own reason when it gives one. */
-export const errorText = (error: unknown, failed: string) => {
-  const detail: unknown = isAxiosError(error) ? error.response?.data?.detail : undefined
-  const reason = Array.isArray(detail) ? detail[0]?.msg : detail
-  return typeof reason === 'string' && reason ? `${failed} ${reason.replace(/^Value error, /, '')}` : failed
-}
+export { errorText } from '../../utils/errors'
+
+/** "Users (5)", and only "Users" as long as the number is not known. */
+export const counted = (title: string, isKnown: boolean) => isKnown ? title : title.replace(/\s*\([^)]*\)$/, '')
 
 /** Tells the settings page that leaving now would lose edits. */
 export function useUnsaved(unsaved: boolean, onUnsaved?: (unsaved: boolean) => void) {

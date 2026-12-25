@@ -5,6 +5,7 @@ import { useMe } from '../hooks/useUsers'
 import { can, localDate } from '../utils/workflow'
 import { ageSex, fmtDate, fmtDay, fmtTime, patientName, personName, plural } from '../utils/format'
 import { cn } from '../utils/cn'
+import { Icons } from '../components/Icons'
 import { Empty, Loading, LoadError, Notice, PageHead, SearchBox, Sheet, VisitStatus } from '../components/ui'
 import type { Appointment } from '../types'
 
@@ -34,12 +35,12 @@ export default function AdminAppointmentsPage() {
   return (
     <div className="page">
       <PageHead title="Next 3 months" sub={appointments.isSuccess ? `${plural(upcoming.length, 'appointment')} from today to ${fmtDate(threeMonthsFromNow)}` : ' '}>
-        <Link to="/appointments" className="btn">Open calendar</Link>
+        <Link to="/appointments" className="btn">{Icons.calendar}Open calendar</Link>
       </PageHead>
 
       <Sheet title="Upcoming appointments" actions={<SearchBox value={search} onChange={setSearch} label="Filter by patient, phone, OPD number, doctor or status" placeholder="Filter this list" className="w-60 max-md:flex-1" />}>
         {isCut && <Notice tone="warn" role="status" className="mx-5 mb-4">Only the first {API_LIMIT} appointments are listed. The calendar shows the later ones.</Notice>}
-        {appointments.isPending ? <Loading rows={6} label="Loading appointments…" />
+        {appointments.isPending ? <Loading shape="table" rows={7} label="Loading appointments…" />
           : appointments.isError ? <LoadError what="appointments" onRetry={() => void appointments.refetch()} />
           : upcoming.length === 0 ? (isCut ? null : <Empty title="No appointments in the next 3 months" sub="Appointments appear here as soon as they are booked." />)
           : shown.length === 0 ? <Empty title="No appointments match" action={<button type="button" onClick={() => setSearch('')} className="btn">Show all appointments</button>} />

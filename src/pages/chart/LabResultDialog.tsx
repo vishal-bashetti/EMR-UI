@@ -5,6 +5,7 @@ import { Field, Modal } from '../../components/ui'
 import { fmtDate, utc } from '../../utils/format'
 import { finishedResult } from '../../utils/labResults'
 import type { LabResult } from '../../types'
+import { Icons } from '../../components/Icons'
 
 export function LabResultDialog({ lab, onClose }: { lab: LabResult; onClose: () => void }) {
   const update = useUpdateLabResult()
@@ -23,7 +24,7 @@ export function LabResultDialog({ lab, onClose }: { lab: LabResult; onClose: () 
 
   return (
     <Modal onClose={onClose} keepOpen size="sm" title={lab.test_name} sub={`Ordered ${fmtDate(utc(lab.ordered_date))}`}
-      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" form="lab-result" className="btn btn-primary" disabled={!value.trim() || update.isPending}>{update.isPending ? 'Saving…' : 'Save result'}</button></>}>
+      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" form="lab-result" className="btn btn-primary" disabled={!value.trim() || update.isPending}>{Icons.check}{update.isPending ? 'Saving…' : 'Save result'}</button></>}>
       <form id="lab-result" className="grid grid-cols-2 gap-3.5" onSubmit={event => { event.preventDefault(); void save() }}>
         <Field label="Result" required><input data-autofocus className="input" value={value} onChange={event => setValue(event.target.value)} /></Field>
         <Field label="Unit"><input className="input" value={unit} onChange={event => setUnit(event.target.value)} /></Field>

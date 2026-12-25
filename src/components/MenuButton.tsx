@@ -27,7 +27,7 @@ export function MenuButton({ label, children, items, className, disabled, align 
   }
   return (
     <div ref={box} className="relative" onKeyDown={onKeyDown} onBlur={event => { if (event.relatedTarget && !box.current?.contains(event.relatedTarget)) setOpen(false) }}>
-      <button type="button" className={cn('btn', className)} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>{children}</button>
+      <button type="button" className={cn('btn', className)} aria-label={label} data-tip={open ? undefined : label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>{children}</button>
       {open && (
         <div role="menu" className={cn('menu w-60', align === 'right' ? 'right-0' : 'left-0', up ? 'bottom-full mb-1.5' : 'top-full mt-1.5')}>
           {items.map(item => (

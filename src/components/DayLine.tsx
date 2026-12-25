@@ -43,7 +43,7 @@ export function DayLine({ rows, now }: { rows: Appointment[]; now: Date | null }
           const late = stage === 'waiting' && now && time < +now - 5 * 60_000
           const label = `${row.token_number ? `Token ${row.token_number}, ` : ''}${patientName(row.patient)}, ${fmtTime(time)}, ${missed ? 'did not come' : words[stage]}`
           return (
-            <Link key={row.id} to={`/patients/${row.patient_id}`} title={label} aria-label={label} style={{ left: at(time), top: level * 28 }}
+            <Link key={row.id} to={`/patients/${row.patient_id}`} data-tip={label} aria-label={label} style={{ left: at(time), top: level * 28 }}
               className={cn('absolute z-20 ml-1 grid h-6 min-w-6 place-items-center rounded-[5px] border px-1 text-sm font-semibold tabular-nums no-underline hover:border-pen hover:text-pen',
                 stage === 'finished' && 'border-transparent bg-well font-normal text-faint', missed && 'line-through',
                 stage === 'consulting' && 'border-pen-fill bg-pen-fill text-white hover:text-white',

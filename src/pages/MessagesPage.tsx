@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useInbox, useSentMessages, useSendMessage, useMarkMessageRead } from '../hooks/useMessages'
 import { useMe, useUsers } from '../hooks/useUsers'
 import { Icons } from '../components/Icons'
@@ -21,12 +22,15 @@ export default function MessagesPage() {
   const users = useUsers()
   const sendMessage = useSendMessage()
   const { mutate: markRead } = useMarkMessageRead()
+  const queryClient = useQueryClient()
 
   const [openId, setOpenId] = useState<number | null>(null)
   const [drafts, setDrafts] = useState<Record<number, string>>({})
   const [search, setSearch] = useState('')
   const [notSent, setNotSent] = useState<number | null>(null)
   const thread = useRef<HTMLDivElement>(null)
+  /** Whose messages are on the screen, and whether the last one is in view. */
+  const reading = useRef<{ id: number | null; atEnd: boolean }>({ id: null, atEnd: true })
   const marked = useRef(new Set<number>())
 
   const conversations = useMemo(() => {
@@ -47,9 +51,14 @@ export default function MessagesPage() {
   const messages = open?.messages
   const text = openId === null ? '' : drafts[openId] ?? ''
 
+  // Down to the last message when a conversation opens or a new one comes in, but not under someone who is reading older ones.
+  const last = messages?.at(-1)
+  const lastId = last?.id
+  const isLastMine = !!last && last.sender_id === me?.id
   useLayoutEffect(() => {
-    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
-  }, [messages, openId])
+    if (thread.current && (reading.current.id !== openId || reading.current.atEnd || isLastMine)) thread.current.scrollTop = thread.current.scrollHeight
+    reading.current = { id: openId, atEnd: reading.current.id !== openId || reading.current.atEnd || isLastMine }
+  }, [openId, lastId, isLastMine])
 
   // Opening a conversation marks what they wrote as read, once per message.
   useEffect(() => {
@@ -66,7 +75,11 @@ export default function MessagesPage() {
     if (openId === null || !text.trim() || sendMessage.isPending) return
     setNotSent(null)
     sendMessage.mutate({ receiver_id: openId, subject: 'Message', body: text.trim() }, {
-      onSuccess: () => setDrafts(current => current[openId] === text ? { ...current, [openId]: '' } : current),
+      onSuccess: message => {
+        // In the conversation at the moment it leaves the text box.
+        queryClient.setQueryData<Message[]>(['messages', 'sent'], rows => rows && !rows.some(row => row.id === message.id) ? [...rows, message] : rows)
+        setDrafts(current => current[openId] === text ? { ...current, [openId]: '' } : current)
+      },
       onError: () => setNotSent(openId),
     })
   }
@@ -77,7 +90,8 @@ export default function MessagesPage() {
   const others = users.data?.filter(user => user.id !== me?.id && user.is_active !== false && !conversations.some(conversation => conversation.userId === user.id) && matches(user, user.id)) ?? []
   const unread = conversations.reduce((total, conversation) => total + conversation.unread, 0)
 
-  const isLoading = inbox.isPending || sent.isPending || !me
+  // The names too: otherwise "Staff member 5" turns into a name a moment later.
+  const isLoading = inbox.isPending || sent.isPending || users.isPending || !me
   const isMissing = !inbox.data || !sent.data
   const isStale = inbox.isError || sent.isError
   const reload = () => { void inbox.refetch(); void sent.refetch(); if (!me) void reloadMe() }
@@ -91,7 +105,7 @@ export default function MessagesPage() {
 
       <Sheet label="Messages" className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {(isMissing && isStale) || (!me && isMeMissing) ? <LoadError what="your messages" onRetry={reload} className="mt-5" />
-          : isLoading ? <Loading rows={6} label="Loading your messages…" />
+          : isLoading ? <Loading shape="split" rows={6} label="Loading your messages…" />
           : (
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] divide-line md:grid-cols-[minmax(240px,320px)_minmax(0,1fr)] md:divide-x">
               <div className={cn('flex min-h-0 min-w-0 flex-col', openId !== null && 'max-md:hidden')}>
@@ -115,7 +129,6 @@ export default function MessagesPage() {
                       </li>
                     ))}
                   </ul>
-                  {users.isPending && <Loading rows={2} label="Loading the staff list…" />}
                   {others.length > 0 && (
                     <section aria-label="Start a new conversation">
                       <h2 className="px-5 pt-4 pb-1 text-sm font-medium text-mute max-md:px-4">{conversations.length ? 'Write to someone else' : 'Write to'}</h2>
@@ -146,7 +159,7 @@ export default function MessagesPage() {
                     </div>
                   </header>
 
-                  <div ref={thread} tabIndex={0} role="log" aria-label="Messages" className="min-h-0 flex-1 overflow-y-auto px-5 py-4 focus-visible:-outline-offset-2 max-md:px-4">
+                  <div ref={thread} tabIndex={0} role="log" aria-label="Messages" onScroll={event => { const box = event.currentTarget; reading.current.atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60 }} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 focus-visible:-outline-offset-2 max-md:px-4">
                     {messages?.map((message, index) => {
                       const isMine = message.sender_id === me.id
                       const isNewDay = index === 0 || dayOf(messages[index - 1]) !== dayOf(message)
@@ -173,7 +186,7 @@ export default function MessagesPage() {
                       <textarea key={openId} autoFocus={window.innerWidth >= 768} rows={1} className="input max-h-40 min-h-[38px] flex-1 resize-none max-md:min-h-11" aria-label={`Message to ${staffName(person(openId), openId)}`} placeholder="Write a message"
                         value={text} onChange={event => setDrafts(current => ({ ...current, [openId]: event.target.value }))}
                         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
-                      <button type="submit" className="btn btn-primary" disabled={!text.trim() || sendMessage.isPending}>{sendMessage.isPending ? 'Sending…' : 'Send'}</button>
+                      <button type="submit" className="btn btn-primary" disabled={!text.trim() || sendMessage.isPending}>{Icons.send}{sendMessage.isPending ? 'Sending…' : 'Send'}</button>
                     </div>
                   </form>
                 </section>

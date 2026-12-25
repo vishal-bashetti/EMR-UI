@@ -8,6 +8,7 @@ import { Field, Loading, LoadError, Notice, Sheet } from '../../components/ui'
 import { ConfirmModal, SaveBar } from './parts'
 import { clinicToInput, errorText, useUnsaved } from './helpers'
 import type { NotificationSettings } from '../../types'
+import { Icons } from '../../components/Icons'
 
 interface MessageSettings {
   sms?: boolean
@@ -50,13 +51,13 @@ const shorten = (text: string) => text.length > 50 ? `${text.slice(0, 50)}…` :
 const placeholders = (text = '') => [...new Set([...text.matchAll(/\{\{([^}]+)\}\}/g)].map(match => match[1]))]
 
 /** One kind of message: which channels it goes out on and with which template. */
-function MessageRow({ title, about, settings, onChange, sms, whatsapp, extra }: {
-  title: string; about: string; settings: MessageSettings; onChange: (changes: MessageSettings) => void; sms: SmsTemplate[]; whatsapp: WhatsappTemplate[]; extra?: ReactNode
+function MessageRow({ title, about, settings, onChange, sms, whatsapp, isLoading, extra }: {
+  title: string; about: string; settings: MessageSettings; onChange: (changes: MessageSettings) => void; sms: SmsTemplate[]; whatsapp: WhatsappTemplate[]; isLoading: boolean; extra?: ReactNode
 }) {
   const id = useId()
   const template = whatsapp.find(item => whatsappId(item) === String(settings.whatsapp_template_id))
   const text = template?.body || template?.content
-  const unlisted = (chosen: string | undefined, known: boolean) => chosen && !known ? <option value={chosen}>Template {chosen} (not in the list)</option> : null
+  const unlisted = (chosen: string | undefined, known: boolean) => chosen && !known ? <option value={chosen}>{isLoading ? 'Loading the templates…' : `Template ${chosen} (not in the list)`}</option> : null
 
   const chooseSms = (value: string) => {
     const messageId = sms.find(item => smsId(item) === value)?.message_id
@@ -149,7 +150,7 @@ function ConnectProvider() {
           </select>
         </Field>
         {error && <Notice tone="alert" role="alert">{error}</Notice>}
-        <button type="submit" className="btn btn-primary justify-self-start" disabled={login.isPending || !form.email || !form.password}>{login.isPending ? t('common.connecting', 'Connecting…') : t('settings.connect', 'Connect provider')}</button>
+        <button type="submit" className="btn btn-primary justify-self-start" disabled={login.isPending || !form.email || !form.password}>{Icons.check}{login.isPending ? t('common.connecting', 'Connecting…') : t('settings.connect', 'Connect provider')}</button>
       </form>
     </Sheet>
   )
@@ -175,7 +176,8 @@ export default function MessagesSection({ onUnsaved }: { onUnsaved?: (unsaved: b
   useUnsaved(unsaved, onUnsaved)
 
   const title = 'Messages to patients'
-  if (clinic.isPending) return <Sheet title={title}><Loading rows={6} label="Loading message settings…" /></Sheet>
+  // Which of the two forms it will be is not known yet, so neither gets its title.
+  if (clinic.isPending) return <Sheet title={<span aria-hidden="true" className="skeleton h-4 w-52" />}><Loading rows={6} label="Loading message settings…" /></Sheet>
   if (!saved) return <Sheet title={title}><LoadError what="the message settings" onRetry={() => void clinic.refetch()} /></Sheet>
   if (!connected) return <ConnectProvider />
 
@@ -190,7 +192,8 @@ export default function MessagesSection({ onUnsaved }: { onUnsaved?: (unsaved: b
     try {
       const result = await updateClinic.mutateAsync({ ...saved, notification_settings: settings })
       queryClient.setQueryData(['clinic'], result)
-      setDraft(null)
+      // Something typed while it was being saved stays.
+      setDraft(current => current === draft ? null : current)
       toast.success(t('common.saved', 'Message settings saved'))
     } catch (reason) {
       setError(errorText(reason, 'Could not save the message settings.'))
@@ -201,8 +204,8 @@ export default function MessagesSection({ onUnsaved }: { onUnsaved?: (unsaved: b
   return (
     <Sheet title={title} sub="Which SMS and WhatsApp messages go to patients, and the template each one uses."
       actions={<>
-        <button type="button" className="btn btn-sm" disabled={syncTemplates.isPending} onClick={sync}>{syncTemplates.isPending ? 'Updating…' : 'Update templates'}</button>
-        <button type="button" className="btn btn-danger btn-sm" onClick={() => setDisconnecting(true)}>{t('settings.disconnectProvider', 'Disconnect provider')}</button>
+        <button type="button" className="btn btn-sm" disabled={syncTemplates.isPending} onClick={sync}>{Icons.refresh}{syncTemplates.isPending ? 'Updating…' : 'Update templates'}</button>
+        <button type="button" className="btn btn-danger btn-sm" onClick={() => setDisconnecting(true)}>{Icons.ban}{t('settings.disconnectProvider', 'Disconnect provider')}</button>
       </>}>
       <form onSubmit={event => void save(event)}>
         <div className="flex flex-wrap items-start gap-x-10 gap-y-4 px-5 pb-5 max-md:px-4">
@@ -211,14 +214,14 @@ export default function MessagesSection({ onUnsaved }: { onUnsaved?: (unsaved: b
           </Field>
           <div>
             <p className="field-label">Messages left</p>
-            {balance.isPending ? <p className="text-mute">Checking…</p>
+            {balance.isPending ? <p role="status"><span className="sr-only">Checking…</span><span aria-hidden="true" className="skeleton my-1 h-5 w-16" /></p>
               : balance.isError ? <p className="text-warn">Could not check. <button type="button" className="link" onClick={() => void balance.refetch()}>Try again</button></p>
               : <p className="text-xl font-semibold tabular-nums">{balance.data?.remaining_messages ?? balance.data?.balance ?? balance.data?.credits ?? JSON.stringify(balance.data)}</p>}
           </div>
         </div>
         {templates.isError && <LoadError what="the templates, so none can be chosen now" onRetry={() => void templates.refetch()} />}
         {MESSAGES.map(message => (
-          <MessageRow key={message.key} title={message.title} about={message.about} settings={settings[message.key] || {}} onChange={changes => change(message.key, changes)} sms={sms} whatsapp={whatsapp}
+          <MessageRow key={message.key} title={message.title} about={message.about} settings={settings[message.key] || {}} onChange={changes => change(message.key, changes)} sms={sms} whatsapp={whatsapp} isLoading={templates.isPending}
             extra={message.key === 'send_followup_reminder' && (
               <label className="flex items-center gap-2 text-base">Days before
                 <input type="number" min={1} max={30} required className="input !w-20" value={daysEarly || ''} onChange={event => change(message.key, { days_early: Number(event.target.value) })} />
@@ -228,7 +231,7 @@ export default function MessagesSection({ onUnsaved }: { onUnsaved?: (unsaved: b
         <SaveBar unsaved={unsaved} saving={updateClinic.isPending} save="Save message settings" error={error} onDiscard={() => { setDraft(null); setError('') }} />
       </form>
       {disconnecting && (
-        <ConfirmModal title="Disconnect the messaging provider?" save={t('settings.disconnectProvider', 'Disconnect provider')} done={t('settings.disconnected', 'Messaging provider disconnected')} onClose={() => setDisconnecting(false)}
+        <ConfirmModal icon={Icons.ban} title="Disconnect the messaging provider?" save={t('settings.disconnectProvider', 'Disconnect provider')} done={t('settings.disconnected', 'Messaging provider disconnected')} onClose={() => setDisconnecting(false)}
           onSave={async () => { await logout.mutateAsync(); setDraft(null) }} failed="Could not disconnect.">
           <p>{t('settings.confirmDisconnect', 'Patients get no SMS or WhatsApp messages until you connect again.')}{unsaved && ' Your unsaved changes on this page are lost.'}</p>
         </ConfirmModal>
